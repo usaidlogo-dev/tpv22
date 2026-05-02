@@ -1,0 +1,1951 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Euro Mobile POS Ultra - Pake Native Edition</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- FontAwesome for UI Icons -->
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    
+    <!-- PDF Generation Libraries -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.23/jspdf.plugin.autotable.min.js"></script>
+    
+    <!-- JsBarcode Library -->
+    <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.5/dist/JsBarcode.all.min.js"></script>
+
+    <style>
+        :root {
+            --rambla-dark: #0f172a;
+            --rambla-blue: #2539eb;
+            --rambla-accent: #3865f8;
+        }
+
+        body {
+            background-color: #f8fafc;
+            font-family: 'Inter', sans-serif;
+            margin: 0;
+            padding: 0;
+            transition: all 0.3s ease;
+            overflow: hidden;
+        }
+
+        /* --- UI Components --- */
+        .rambla-header { background: var(--rambla-dark); border-bottom: 4px solid var(--rambla-blue); }
+        .tab-btn.active { color: var(--rambla-accent); border-bottom: 3px solid var(--rambla-blue); }
+        .receipt-area { background: #fff; height: calc(100vh - 280px); border-radius: 12px; border: 1px solid #e2e8f0; overflow-y: auto; }
+        .pos-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+        .pos-scroll::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        
+        #login-screen { position: fixed; inset: 0; background: var(--rambla-dark); z-index: 1000; display: flex; align-items: center; justify-content: center; }
+        #print-window { display: none; }
+
+        /* --- BARCODE PREVIEW (Screen Only) --- */
+        .page-sheet {
+            background: white;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+            box-sizing: border-box;
+            margin: 20px auto;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .page-sheet.a4 { width: 210mm; height: 297mm; padding: 10mm; }
+        .page-sheet.letter { width: 215.9mm; height: 279.4mm; padding: 10mm; }
+
+        .label-grid { 
+            display: flex; 
+            flex-wrap: wrap;
+            width: 100%; 
+            height: auto;
+            align-content: flex-start; 
+            justify-content: flex-start; 
+        }
+
+        .bc-label { 
+            box-sizing: border-box; 
+            display: flex; 
+            flex-direction: column; 
+            align-items: center; 
+            justify-content: center; 
+            background: #fff; 
+            overflow: hidden;
+            padding: 2mm;
+            flex-grow: 0; 
+            flex-shrink: 0;
+        }
+
+        .bc-label img {
+            max-width: 90%;
+            max-height: 55%;
+            object-fit: contain;
+        }
+
+        /* --- MULTI-MODE PRINT ENGINE --- */
+        @media print {
+            body * { visibility: hidden; }
+            .no-print { display: none !important; }
+
+            /* Standard Thermal POS Receipt (80mm Iggual format) */
+            body:not(.print-barcode-mode) #print-window,
+            body:not(.print-barcode-mode) #print-window * {
+                visibility: visible !important;
+            }
+            body:not(.print-barcode-mode) #print-window {
+                display: block !important;
+                position: absolute; left: 0; top: 0; width: 80mm; margin: 0; padding: 2mm;
+                font-family: 'Courier New', Courier, monospace; background: white; color: black;
+            }
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col">
+
+    <!-- LOGIN SCREEN -->
+    <div id="login-screen">
+        <div class="bg-white p-10 rounded-3xl shadow-2xl w-96 text-center">
+            <i class="fa fa-globe text-5xl text-blue-600 mb-4"></i>
+            <h2 class="text-2xl font-black mb-6 italic">RAMBLA<span class="text-blue-600">SYSTEM</span></h2>
+            <input type="password" id="sys-pass" placeholder="Enter System PIN" data-i18n-ph="ui.pinPlaceholder" class="w-full p-4 border-2 rounded-xl mb-4 text-center text-2xl tracking-widest font-bold">
+            <button onclick="checkLogin()" data-i18n="ui.unlock" class="w-full bg-blue-600 text-white p-4 rounded-xl font-bold hover:bg-blue-700 transition-all">UNLOCK SYSTEM</button>
+            <p class="mt-4 text-gray-400 text-[10px] uppercase font-bold" data-i18n="ui.authOnly">Authorized Personnel Only</p>
+        </div>
+    </div>
+
+    <div id="print-window"></div>
+
+    <!-- NOTIFICATION BAR -->
+    <div id="notification-bar" class="bg-red-600 py-1 px-4 text-xs font-bold text-white flex justify-between items-center no-print hidden z-50 relative">
+        <span id="notif-text"></span>
+        <button onclick="this.parentElement.classList.add('hidden')"><i class="fa fa-times"></i></button>
+    </div>
+
+    <input type="file" id="import-file" accept=".json" class="hidden" onchange="handleImport(event)">
+
+    <!-- HEADER NAVIGATION -->
+    <header class="rambla-header text-white p-4 flex justify-between items-center no-print">
+        <div class="flex items-center gap-6">
+            <div class="flex items-center gap-2">
+                <i class="fa fa-mobile-screen-button text-2xl text-blue-500"></i>
+                <h1 class="text-xl font-black italic">RAMBLA<span class="text-blue-500 underline">MOBILE</span></h1>
+            </div>
+            <nav class="flex gap-2">
+                <button onclick="showTab('pos')" id="btn-pos" data-i18n="ui.navTerminal" class="tab-btn active px-2 py-1 font-bold text-[10px] uppercase tracking-tighter">Terminal</button>
+                <button onclick="showTab('term-stock')" id="btn-term-stock" class="tab-btn px-2 py-1 font-bold text-[10px] uppercase tracking-tighter text-emerald-400"><i class="fa fa-layer-group mr-1"></i><span data-i18n="ui.navTermStock">Terminal Stock</span></button>
+                <button onclick="showTab('admin')" id="btn-admin" data-i18n="ui.navAddStock" class="tab-btn px-2 py-1 font-bold text-gray-400 text-[10px] uppercase tracking-tighter">Add Stock</button>
+                
+                <button onclick="showTab('barcodes')" id="btn-barcodes" class="tab-btn px-2 py-1 font-bold text-gray-400 text-[10px] uppercase tracking-tighter"><i class="fa fa-barcode mr-1 text-orange-400"></i>Gen Barcodes</button>
+                
+                <button onclick="showTab('products')" id="btn-products" data-i18n="ui.navInv" class="tab-btn px-2 py-1 font-bold text-gray-400 text-[10px] uppercase tracking-tighter">Inventory</button>
+                <button onclick="showTab('history')" id="btn-history" data-i18n="ui.navLog" class="tab-btn px-2 py-1 font-bold text-gray-400 text-[10px] uppercase tracking-tighter">Sales Log</button>
+                
+                <button onclick="showTab('create-factura')" id="btn-create-factura" class="tab-btn px-2 py-1 font-bold text-gray-400 text-[10px] uppercase tracking-tighter"><i class="fa fa-file-invoice mr-1 text-purple-400"></i>Create Factura</button>
+                <button onclick="showTab('factura-history')" id="btn-factura-history" class="tab-btn px-2 py-1 font-bold text-gray-400 text-[10px] uppercase tracking-tighter"><i class="fa fa-folder-open mr-1 text-purple-400"></i>Factura History</button>
+
+                <button onclick="showTab('settings')" id="btn-settings" data-i18n="ui.navSet" class="tab-btn px-2 py-1 font-bold text-gray-400 text-[10px] uppercase tracking-tighter"><i class="fa fa-cog mr-1"></i>Settings</button>
+            </nav>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+            <span id="clock" class="font-mono opacity-60 mx-2"></span>
+            <button onclick="importData()" class="bg-emerald-700 px-3 py-1 rounded hover:bg-emerald-600 transition-all font-bold" title="Import from USB"><i class="fa fa-upload mr-1"></i><span data-i18n="ui.restore">RESTORE</span></button>
+            <button onclick="exportData()" class="bg-slate-700 px-3 py-1 rounded hover:bg-slate-600 transition-all font-bold" title="Export to USB"><i class="fa fa-download mr-1"></i><span data-i18n="ui.backup">BACKUP</span></button>
+            <button onclick="logout()" data-i18n="ui.logout" class="bg-red-900/50 text-red-200 px-3 py-1 rounded border border-red-500/30 hover:bg-red-900 transition-all">LOGOUT</button>
+        </div>
+    </header>
+
+    <!-- TAB: TERMINAL (POS) -->
+    <main id="tab-pos" class="flex-1 flex p-4 gap-4 overflow-hidden">
+        
+        <div class="w-1/4 min-w-[280px] flex flex-col gap-3">
+            <div class="receipt-area p-4 flex flex-col shadow-sm">
+                <div id="cart-list" class="flex-1 space-y-2 overflow-y-auto pos-scroll"></div>
+                <div class="border-t pt-4 mt-2">
+                    <div class="flex justify-between text-xs text-slate-500">
+                        <span><span data-i18n="ui.iva">Tax</span> (<span id="sys-tax-label">21</span>%)</span>
+                        <span id="iva-preview" class="font-mono">0.00</span>
+                    </div>
+                    <div class="flex justify-between items-end mt-1">
+                        <span class="text-xs font-bold text-slate-400 uppercase" data-i18n="ui.totalP">Total Payable</span>
+                        <span class="text-3xl font-black text-slate-900 leading-none" id="grand-total">0.00</span>
+                    </div>
+                </div>
+            </div>
+            <div class="flex flex-col gap-2">
+                <!-- TICKET SIMPLE BUTTON -->
+                <button onclick="openPaymentModal(false)" class="bg-blue-600 text-white py-4 rounded-xl font-black text-lg hover:bg-blue-700 active:scale-95 transition-all shadow-md"><i class="fa fa-receipt mr-2"></i><span data-i18n="ui.btnTicket">TICKET SIMPLE</span></button>
+                <button onclick="openFacturaModal()" class="bg-slate-800 text-white py-4 rounded-xl font-black text-lg hover:bg-black active:scale-95 transition-all shadow-md">
+                    <i class="fa fa-file-invoice mr-2"></i><span>FACTURA MENU</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="flex-1 flex flex-col gap-3 bg-white border border-slate-200 rounded-2xl p-4 shadow-sm overflow-hidden">
+            <div id="pos-categories" class="flex gap-2 overflow-x-auto pos-scroll pb-2 border-b border-slate-100 shrink-0"></div>
+            <div id="pos-products" class="grid grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 overflow-y-auto pos-scroll content-start flex-1 pt-2"></div>
+        </div>
+
+        <div class="w-[320px] shrink-0 flex flex-col gap-3">
+            <div class="relative">
+                <i class="fa fa-barcode absolute left-5 top-1/2 -translate-y-1/2 text-slate-300 text-2xl" id="barcode-icon"></i>
+                <input type="text" id="scanner-input" placeholder="SCAN BARCODE" data-i18n-ph="ui.scan" class="w-full bg-white p-6 pl-14 rounded-2xl shadow-sm border-2 border-transparent focus:border-blue-500 outline-none text-2xl font-black uppercase" autofocus>
+            </div>
+            <div class="numpad grid grid-cols-3 gap-2 p-3 bg-slate-800 rounded-3xl flex-1 shadow-inner" dir="ltr">
+                <button onclick="appendNum(7)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">7</button>
+                <button onclick="appendNum(8)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">8</button>
+                <button onclick="appendNum(9)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">9</button>
+                <button onclick="appendNum(4)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">4</button>
+                <button onclick="appendNum(5)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">5</button>
+                <button onclick="appendNum(6)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">6</button>
+                <button onclick="appendNum(1)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">1</button>
+                <button onclick="appendNum(2)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">2</button>
+                <button onclick="appendNum(3)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">3</button>
+                
+                <button onclick="multiplyQty()" class="bg-blue-600 text-white rounded-xl font-bold uppercase text-[10px] hover:bg-blue-500 shadow-inner transition-all py-3"><i class="fa fa-times block mb-1 text-lg"></i><span>QTY / MULT</span></button>
+                <button onclick="appendNum(0)" class="bg-slate-700 text-white rounded-xl font-bold text-3xl hover:bg-slate-600 transition-all">0</button>
+                <button onclick="clearInput()" class="bg-slate-500 text-white rounded-xl font-bold uppercase text-[10px] hover:bg-slate-400 shadow-inner transition-all"><i class="fa fa-eraser block mb-1 text-lg"></i><span data-i18n="ui.clear">Clear</span></button>
+                
+                <button onclick="addManualPrice()" class="bg-emerald-600 text-white rounded-xl font-bold uppercase text-[10px] py-3 hover:bg-emerald-500 shadow-inner transition-all"><i class="fa fa-keyboard block mb-1 text-lg"></i><span data-i18n="ui.addPrice">Price</span></button>
+                <button onclick="openCashDrawer()" class="bg-orange-600 text-white rounded-xl font-bold uppercase text-[10px] py-3 hover:bg-orange-500 transition-colors shadow-lg active:scale-95"><i class="fa fa-vault block text-lg mb-1"></i> <span>Drawer</span></button>
+                <button onclick="clearCart()" class="bg-red-500/20 text-red-500 border border-red-500/50 rounded-xl font-bold uppercase text-[10px] py-3 hover:bg-red-500/30 transition-colors"><i class="fa fa-trash block mb-1 text-lg"></i><span>Void</span></button>
+            </div>
+        </div>
+    </main>
+
+    <!-- TAB: BARCODE GENERATOR -->
+    <main id="tab-barcodes" class="hidden flex-1 flex overflow-hidden bg-gray-400 no-print">
+        
+        <aside class="bc-sidebar w-[400px] min-w-[400px] bg-white border-r border-slate-200 flex flex-col h-full z-10 shadow-lg">
+            <div class="p-6 bg-slate-50 border-b border-slate-200">
+                <h2 class="text-xl font-black text-orange-500 italic"><i class="fa-solid fa-barcode mr-2"></i>Barcode Studio Pro</h2>
+            </div>
+
+            <div class="flex-1 overflow-y-auto p-6 space-y-6">
+                <!-- Product Information -->
+                <div class="space-y-3">
+                    <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider border-b pb-2"><i class="fa-solid fa-box-open mr-1"></i> Product Details</h3>
+                    <div>
+                        <label class="text-xs font-bold text-slate-700 mb-1 block">Product Name (Identical on all)</label>
+                        <input type="text" id="bc-pName" value="Premium Widget" class="w-full p-3 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-orange-500 font-bold uppercase">
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-700 mb-1 block">Price (Numbers only, currency auto-applies)</label>
+                        <input type="number" id="bc-pPrice" value="25.00" step="0.01" class="w-full p-3 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-orange-500 font-bold">
+                    </div>
+                </div>
+
+                <!-- Barcode Configuration -->
+                <div class="space-y-3">
+                    <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider border-b pb-2"><i class="fa-solid fa-qrcode mr-1"></i> Unique Barcodes</h3>
+                    <div class="flex gap-2">
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-slate-700 mb-1 block">Format</label>
+                            <select id="bc-pFormat" class="w-full p-3 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-orange-500 font-bold">
+                                <option value="CODE128">CODE128</option>
+                                <option value="EAN13">EAN-13</option>
+                                <option value="UPC">UPC</option>
+                            </select>
+                        </div>
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-slate-700 mb-1 block">Generation</label>
+                            <select id="bc-pType" class="w-full p-3 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-orange-500 font-bold">
+                                <option value="incremental" selected>Incremental (+1)</option>
+                                <option value="identical">Identical Copies</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="text-xs font-bold text-slate-700 mb-1 block">Starting Barcode (Letters + Numbers)</label>
+                        <input type="text" id="bc-pStartCode" value="ITEM-0001" class="w-full p-3 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-orange-500 font-bold uppercase">
+                    </div>
+                </div>
+
+                <!-- Template Settings -->
+                <div class="space-y-3">
+                    <h3 class="text-xs font-bold text-slate-400 uppercase tracking-wider border-b pb-2"><i class="fa-solid fa-layer-group mr-1"></i> Template / Page</h3>
+                    <div class="flex gap-2">
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-orange-600 mb-1 block">Total Labels Wanted</label>
+                            <input type="number" id="bc-pQuantity" value="44" min="1" class="w-full p-3 bg-orange-50 border-2 border-orange-400 rounded-lg outline-none focus:border-orange-600 font-black text-orange-700">
+                        </div>
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-slate-700 mb-1 block">Paper Size</label>
+                            <select id="bc-pPageSize" class="w-full p-3 bg-slate-50 border border-slate-300 rounded-lg outline-none focus:border-orange-500 font-bold">
+                                <option value="a4">A4 (210x297mm)</option>
+                                <option value="letter">US Letter</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex gap-2">
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-slate-700 mb-1 block">Columns</label>
+                            <input type="number" id="bc-pCols" value="4" min="1" class="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg outline-none font-bold">
+                        </div>
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-slate-700 mb-1 block">Rows</label>
+                            <input type="number" id="bc-pRows" value="11" min="1" class="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg outline-none font-bold">
+                        </div>
+                    </div>
+                    <div class="flex gap-2">
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-slate-700 mb-1 block">Width (mm)</label>
+                            <input type="number" id="bc-pWidth" value="48.5" step="0.1" class="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg outline-none font-bold">
+                        </div>
+                        <div class="flex-1">
+                            <label class="text-xs font-bold text-slate-700 mb-1 block">Height (mm)</label>
+                            <input type="number" id="bc-pHeight" value="25.4" step="0.1" class="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg outline-none font-bold">
+                        </div>
+                    </div>
+                    <label class="flex items-center gap-2 cursor-pointer mt-2 text-sm font-bold text-slate-600">
+                        <input type="checkbox" id="bc-pGuides" checked class="w-4 h-4 accent-orange-500"> Show Cut Guidelines
+                    </label>
+                </div>
+            </div>
+
+            <div class="p-4 bg-slate-100 border-t border-slate-200 flex flex-col gap-2">
+                <button onclick="bcGeneratePreview()" class="w-full bg-slate-800 text-white p-3 rounded-xl font-black text-sm hover:bg-slate-900 transition-all">
+                    <i class="fa-solid fa-arrows-rotate mr-2"></i>REFRESH PREVIEW
+                </button>
+                <button onclick="bcGeneratePDF()" class="w-full bg-blue-600 text-white p-3 rounded-xl font-black text-sm hover:bg-blue-700 shadow-md transition-all">
+                    <i class="fa-solid fa-download mr-2"></i>DOWNLOAD PDF SHEET
+                </button>
+                <button onclick="bcSaveToInventory()" class="w-full bg-emerald-600 text-white p-4 rounded-xl font-black text-sm hover:bg-emerald-700 shadow-md transition-all mt-2 border-2 border-emerald-400">
+                    <i class="fa-solid fa-boxes-stacked mr-2"></i>SAVE TO POS INVENTORY
+                </button>
+            </div>
+        </aside>
+
+        <!-- Preview Panel -->
+        <div class="flex-1 overflow-y-auto p-10 pos-scroll flex justify-center">
+            <div id="preview-container" class="flex flex-col items-center gap-8">
+                <!-- Sheets dynamically injected here -->
+            </div>
+        </div>
+    </main>
+
+    <!-- TAB: CREATE FACTURA -->
+    <main id="tab-create-factura" class="hidden flex-1 p-6 bg-slate-100 overflow-y-auto no-print">
+        <div class="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-8">
+            <div class="space-y-6">
+                
+                <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-200">
+                    <h3 class="text-xl font-black text-blue-600 mb-4 flex items-center"><i class="fa fa-building mr-2"></i> 1. YOUR DETAILS (ISSUER)</h3>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="col-span-2 mb-2">
+                            <label class="text-[10px] font-bold text-gray-500 uppercase ml-1">Factura Number</label>
+                            <input type="text" id="cf-iss-inv" placeholder="e.g. FAC-2026-001" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-blue-500 outline-none">
+                        </div>
+                        <div class="col-span-2">
+                            <input type="text" id="cf-iss-1" placeholder="Line 1 (Company Name)" class="w-full p-3 bg-blue-50 border-2 rounded-lg font-bold uppercase focus:border-blue-500 outline-none">
+                        </div>
+                        <div class="col-span-2">
+                            <input type="text" id="cf-iss-2" placeholder="Line 2" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-blue-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-iss-3" placeholder="Line 3" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-blue-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-iss-4" placeholder="Line 4" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-blue-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-iss-5" placeholder="Line 5" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-blue-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-iss-6" placeholder="Line 6" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-blue-500 outline-none">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-200">
+                    <h3 class="text-xl font-black text-emerald-600 mb-4 flex items-center"><i class="fa fa-user-tag mr-2"></i> 2. CUSTOMER DETAILS</h3>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div class="col-span-2">
+                            <input type="text" id="cf-cus-1" placeholder="Line 1 (Customer Name / Company)" class="w-full p-3 bg-emerald-50 border-2 rounded-lg font-bold uppercase focus:border-emerald-500 outline-none">
+                        </div>
+                        <div class="col-span-2">
+                            <input type="text" id="cf-cus-2" placeholder="Line 2 (NIF / CIF)" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-emerald-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-cus-3" placeholder="Line 3" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-emerald-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-cus-4" placeholder="Line 4" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-emerald-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-cus-5" placeholder="Line 5" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-emerald-500 outline-none">
+                        </div>
+                        <div>
+                            <input type="text" id="cf-cus-6" placeholder="Line 6" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-emerald-500 outline-none">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="bg-white p-6 rounded-3xl shadow-sm border border-slate-200 flex flex-col h-full">
+                <h3 class="text-xl font-black text-slate-800 mb-4 flex items-center"><i class="fa fa-list mr-2 text-purple-600"></i> 3. FACTURA ITEMS & PAY METHOD</h3>
+                
+                <div class="flex gap-2 mb-4">
+                    <input type="text" id="cf-item-desc" placeholder="Item Description" class="flex-1 p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-purple-500 outline-none">
+                    <input type="number" id="cf-item-qty" placeholder="Qty" value="1" class="w-20 p-3 bg-gray-50 border-2 rounded-lg font-bold text-center focus:border-purple-500 outline-none">
+                    <input type="number" id="cf-item-price" placeholder="Price" class="w-28 p-3 bg-gray-50 border-2 rounded-lg font-bold focus:border-purple-500 outline-none" dir="ltr">
+                    <button onclick="addCustomItem()" class="bg-purple-600 text-white px-6 rounded-lg font-black hover:bg-purple-700 transition-all"><i class="fa fa-plus"></i></button>
+                </div>
+
+                <div id="cf-items-list" class="flex-1 overflow-y-auto bg-slate-50 border rounded-xl p-2 mb-4 space-y-2 pos-scroll min-h-[120px]"></div>
+
+                <div class="grid grid-cols-2 gap-4 mb-4">
+                    <select id="cf-payment-method" class="p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase outline-none focus:border-purple-500">
+                        <option value="CASH">Payment: CASH / EFECTIVO</option>
+                        <option value="CARD">Payment: CARD / TARJETA</option>
+                        <option value="BIZUM">Payment: BIZUM</option>
+                        <option value="BANK TRANSFER">Payment: BANK TRANSFER</option>
+                    </select>
+                    <textarea id="cf-footer-note" rows="1" placeholder="Optional Footer Note" class="p-3 bg-gray-50 border-2 rounded-lg font-medium focus:border-purple-500 outline-none text-sm"></textarea>
+                </div>
+
+                <div class="border-t pt-4 border-slate-200 mb-4">
+                    <div class="flex justify-between text-sm text-slate-500 mb-1 font-bold">
+                        <span>Tax Base:</span>
+                        <span id="cf-base-preview" class="font-mono">0.00</span>
+                    </div>
+                    <div class="flex justify-between text-sm text-slate-500 mb-2 font-bold">
+                        <span>Tax (<span id="cf-tax-percent-label">21</span>%):</span>
+                        <span id="cf-iva-preview" class="font-mono">0.00</span>
+                    </div>
+                    <div class="flex justify-between items-end">
+                        <span class="text-sm font-black text-slate-800 uppercase">Total:</span>
+                        <span class="text-4xl font-black text-purple-600 leading-none" id="cf-total-preview">0.00</span>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-4">
+                    <button onclick="saveAndGenerateCustomFactura('THERMAL')" class="w-full bg-slate-800 text-white p-5 rounded-xl font-black text-lg hover:bg-black active:scale-95 transition-all shadow-md">
+                        <i class="fa fa-receipt mr-2"></i>PRINT THERMAL
+                    </button>
+                    <button onclick="saveAndGenerateCustomFactura('A4')" class="w-full bg-blue-600 text-white p-5 rounded-xl font-black text-lg hover:bg-blue-700 active:scale-95 transition-all shadow-md">
+                        <i class="fa fa-file-pdf mr-2"></i>GENERATE A4 PDF
+                    </button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- TAB: FACTURA HISTORY -->
+    <main id="tab-factura-history" class="hidden flex-1 p-6 bg-slate-100 overflow-y-auto no-print">
+        <div class="max-w-6xl mx-auto">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-black uppercase italic"><i class="fa fa-folder-open text-purple-600 mx-2"></i>Factura History</h2>
+                <div class="relative">
+                    <i class="fa fa-search absolute left-4 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                    <input type="text" oninput="renderFacturaHistory(this.value)" placeholder="Search Factura Number..." class="p-3 pl-10 border-2 border-slate-200 rounded-xl w-80 shadow-sm focus:border-purple-500 outline-none font-bold">
+                </div>
+            </div>
+            
+            <div class="bg-white rounded-2xl shadow overflow-hidden">
+                <table class="w-full text-left">
+                    <thead class="bg-slate-900 text-white text-[10px] uppercase font-black">
+                        <tr>
+                            <th class="p-4">Date</th>
+                            <th class="p-4">Factura No.</th>
+                            <th class="p-4">Issuer Company</th>
+                            <th class="p-4">Customer</th>
+                            <th class="p-4 text-right">Total</th>
+                            <th class="p-4 text-center">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="cf-history-list" class="divide-y border-t border-slate-200"></tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+
+    <!-- TAB: TERMINAL STOCK -->
+    <main id="tab-term-stock" class="hidden flex-1 p-6 bg-slate-100 overflow-y-auto no-print">
+        <div class="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-8">
+            <div class="bg-white p-8 rounded-3xl shadow-lg border border-slate-200">
+                <h2 class="text-2xl font-black mb-6 uppercase italic text-slate-800"><i class="fa fa-tags text-blue-500 mx-2"></i>1. <span data-i18n="ui.catTerminal">Terminal Categories</span></h2>
+                <div class="flex gap-2 mb-6">
+                    <input type="text" id="new-cat-name" placeholder="Category Name..." class="flex-1 p-4 border-2 rounded-xl font-bold uppercase bg-slate-50 focus:border-blue-500 outline-none">
+                    <button onclick="saveCategory()" data-i18n="ui.create" class="bg-blue-600 text-white px-8 rounded-xl font-black shadow-md hover:bg-blue-700">CREATE</button>
+                </div>
+                <div class="p-4 bg-slate-50 rounded-xl border border-slate-100 min-h-[150px]">
+                    <div id="cat-mgmt-list" class="flex flex-wrap gap-2"></div>
+                </div>
+            </div>
+            
+            <div class="bg-white p-8 rounded-3xl shadow-lg border border-slate-200">
+                <h2 class="text-2xl font-black mb-6 uppercase italic text-slate-800"><i class="fa fa-mobile-screen text-emerald-500 mx-2"></i>2. <span data-i18n="ui.createTouchProd">Create Touch Product</span></h2>
+                <div class="space-y-4">
+                    <div>
+                        <select id="term-prod-cat" class="w-full p-4 border-2 rounded-xl font-bold uppercase text-slate-700 bg-slate-50 focus:border-emerald-500 outline-none"></select>
+                    </div>
+                    <div>
+                        <input type="text" id="term-prod-name" placeholder="Product Name" data-i18n-ph="ui.prodNamePh" class="w-full p-4 border-2 rounded-xl font-bold uppercase bg-slate-50 focus:border-emerald-500 outline-none">
+                    </div>
+                    <div>
+                        <input type="number" id="term-prod-price" placeholder="0.00" class="w-full p-4 border-2 rounded-xl font-black text-xl bg-slate-50 focus:border-emerald-500 outline-none text-slate-800">
+                    </div>
+                    <button onclick="saveTerminalProduct()" data-i18n="ui.saveTerminalBtn" class="w-full bg-emerald-600 text-white p-5 rounded-xl font-black text-lg shadow-lg hover:bg-emerald-700 mt-2">SAVE IN TERMINAL</button>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- TAB: ADD STOCK (ADMIN) -->
+    <main id="tab-admin" class="hidden flex-1 p-6 bg-slate-100 overflow-y-auto no-print">
+        <div class="max-w-3xl mx-auto bg-white p-8 rounded-3xl shadow-lg border">
+            <h2 class="text-2xl font-black mb-6 uppercase" data-i18n="ui.addStockTitle">Add Stock (Scanner)</h2>
+            <div class="space-y-4">
+                <input type="text" id="new-name" placeholder="PRODUCT NAME" data-i18n-ph="ui.prodNamePh" class="w-full p-4 border rounded-xl font-bold uppercase">
+                <div class="grid grid-cols-2 gap-4" dir="ltr">
+                    <input type="number" id="new-price" placeholder="PRICE" class="p-4 border rounded-xl font-bold">
+                    <input type="number" id="new-alert" placeholder="ALERT LOW STOCK (2)" class="p-4 border rounded-xl font-bold" value="2">
+                </div>
+                <div class="p-6 bg-blue-50 border-2 border-dashed border-blue-200 rounded-xl">
+                    <p class="text-xs font-bold text-blue-400 mb-2" data-i18n="ui.scanNewCodes">SCAN BARCODES NOW:</p>
+                    <input type="text" id="bulk-barcode-input" class="w-full p-4 rounded-lg border font-mono uppercase text-xl text-left" dir="ltr">
+                    <div id="temp-barcode-list" class="flex flex-wrap gap-2 mt-4" dir="ltr"></div>
+                </div>
+                <button onclick="saveFullProduct()" data-i18n="ui.saveInvBtn" class="w-full bg-blue-600 text-white p-5 rounded-2xl font-black text-lg hover:bg-blue-700">SAVE TO INVENTORY</button>
+            </div>
+        </div>
+    </main>
+
+    <!-- TAB: INVENTORY -->
+    <main id="tab-products" class="hidden flex-1 p-6 bg-slate-100 overflow-y-auto no-print">
+        <div class="max-w-6xl mx-auto">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-black uppercase italic" data-i18n="ui.navInv">Inventory</h2>
+                <input type="text" oninput="filterProducts(this.value)" placeholder="Search products..." data-i18n-ph="ui.searchPh" class="p-3 border-2 border-slate-200 rounded-xl w-80 shadow-sm focus:border-blue-500 outline-none">
+            </div>
+            <div class="bg-white rounded-2xl shadow overflow-hidden">
+                <table class="w-full text-left" id="inventory-table">
+                    <thead class="bg-slate-900 text-white text-[10px] uppercase font-black">
+                        <tr>
+                            <th class="p-4" data-i18n="ui.colProduct">Product</th>
+                            <th class="p-4" data-i18n="ui.colCategory">Category</th>
+                            <th class="p-4" data-i18n="ui.colPrice">Price</th>
+                            <th class="p-4 text-center" data-i18n="ui.colStock">Stock</th>
+                            <th class="p-4 text-center" data-i18n="ui.colAction">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="product-mgmt-list" class="divide-y"></tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+
+    <!-- TAB: SALES LOG -->
+    <main id="tab-history" class="hidden flex-1 p-6 bg-slate-100 overflow-y-auto no-print">
+        <div class="max-w-6xl mx-auto">
+            <div class="grid grid-cols-4 gap-4 mb-8">
+                <div class="bg-white p-6 rounded-2xl shadow-sm border-l-8 border-blue-600">
+                    <p class="text-[10px] font-black text-slate-400" data-i18n="ui.statTotal">TOTAL REVENUE</p>
+                    <h3 id="stat-total-money" class="text-3xl font-black text-slate-800">0.00</h3>
+                </div>
+                <div class="bg-white p-6 rounded-2xl shadow-sm border-l-8 border-emerald-500">
+                    <p class="text-[10px] font-black text-slate-400" data-i18n="ui.statUnits">UNITS SOLD</p>
+                    <h3 id="stat-units" class="text-3xl font-black text-slate-800">0</h3>
+                </div>
+                <div class="bg-white p-6 rounded-2xl shadow-sm border-l-8 border-orange-500">
+                    <p class="text-[10px] font-black text-slate-400" data-i18n="ui.statTrans">TRANSACTIONS</p>
+                    <h3 id="stat-trans" class="text-3xl font-black text-slate-800">0</h3>
+                </div>
+                <button onclick="generateZReport()" class="bg-slate-900 text-white rounded-2xl font-black text-xs hover:scale-105 transition-all shadow-lg border-b-4 border-slate-700 active:border-b-0 active:mt-1">
+                    <i class="fa fa-print text-3xl mb-2 block text-slate-300"></i> <span data-i18n="ui.zReportBtn">Z-REPORT</span>
+                </button>
+            </div>
+
+            <div class="bg-white p-4 rounded-xl mb-6 flex flex-wrap gap-4 items-center justify-between border">
+                <div class="flex gap-2">
+                    <button onclick="exportHistoryPDF('day')" class="bg-blue-100 text-blue-700 px-4 py-2 rounded-lg font-bold text-xs uppercase hover:bg-blue-200 transition-all">
+                        <i class="fa fa-file-pdf mx-2"></i>PDF Today
+                    </button>
+                    <button onclick="exportHistoryPDF('month')" class="bg-blue-100 text-blue-700 px-4 py-2 rounded-lg font-bold text-xs uppercase hover:bg-blue-200 transition-all">
+                        <i class="fa fa-calendar-alt mx-2"></i>PDF Month
+                    </button>
+                </div>
+                <div class="flex gap-2">
+                    <button onclick="purgeHistory('day')" class="bg-red-50 text-red-600 px-4 py-2 rounded-lg font-bold text-xs uppercase border border-red-200 hover:bg-red-100 transition-all">
+                        Delete Today
+                    </button>
+                    <button onclick="purgeHistory('all')" class="bg-red-600 text-white px-4 py-2 rounded-lg font-bold text-xs uppercase hover:bg-red-700 shadow-md transition-all">
+                        Clear Log
+                    </button>
+                </div>
+            </div>
+
+            <div id="history-list" class="space-y-4"></div>
+        </div>
+    </main>
+
+    <!-- TABS: Settings -->
+    <main id="tab-settings" class="hidden flex-1 p-6 bg-slate-100 overflow-y-auto no-print">
+        <div class="max-w-5xl mx-auto bg-white p-8 rounded-3xl shadow-lg border mb-8">
+            
+            <h2 class="text-2xl font-black mb-6 uppercase italic"><i class="fa fa-database mx-2 text-indigo-600"></i>Data Backup & USB Restore</h2>
+            <div class="p-6 border-2 rounded-2xl bg-indigo-50 border-indigo-200 mb-8 flex gap-4">
+                <button onclick="exportData()" class="bg-indigo-600 text-white px-6 py-4 rounded-xl font-black hover:bg-indigo-700 transition-all active:scale-95 shadow-md flex-1 text-sm">
+                    <i class="fa fa-download mr-2"></i>EXPORT DATA (TO USB)
+                </button>
+                <button onclick="importData()" class="bg-emerald-600 text-white px-6 py-4 rounded-xl font-black hover:bg-emerald-700 transition-all active:scale-95 shadow-md flex-1 text-sm">
+                    <i class="fa fa-upload mr-2"></i>RESTORE DATA (FROM USB)
+                </button>
+            </div>
+
+            <h2 class="text-2xl font-black mb-6 uppercase italic"><i class="fa fa-globe mx-2 text-blue-600"></i>Global Localization & Currency</h2>
+            <div class="p-6 border-2 rounded-2xl bg-blue-50 border-blue-200 mb-8">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6" dir="ltr">
+                    <div>
+                        <label class="text-[10px] font-black text-gray-500 uppercase ml-1">System UI Language</label>
+                        <select id="set-lang-sys" class="w-full p-3 border-2 rounded-xl font-bold bg-white outline-none focus:border-blue-500">
+                            <option value="en">English (US/UK)</option>
+                            <option value="es">Español (Spanish)</option>
+                            <option value="fr">Français (French)</option>
+                            <option value="hi">हिन्दी (Hindi)</option>
+                            <option value="zh">中文 (Chinese)</option>
+                            <option value="ur">اردو (Urdu)</option>
+                            <option value="ar">العربية (Arabic)</option>
+                            <option value="de">Deutsch (German)</option>
+                            <option value="it">Italiano (Italian)</option>
+                            <option value="pt">Português (Portuguese)</option>
+                            <option value="nl">Nederlands (Dutch)</option>
+                            <option value="ru">Русский (Russian)</option>
+                            <option value="tr">Türkçe (Turkish)</option>
+                            <option value="ja">日本語 (Japanese)</option>
+                            <option value="ko">한국어 (Korean)</option>
+                            <option value="id">Bahasa Indonesia</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black text-gray-500 uppercase ml-1">Receipt Language (Ticket)</label>
+                        <select id="set-lang-rec" class="w-full p-3 border-2 rounded-xl font-bold bg-white outline-none focus:border-blue-500">
+                            <option value="en">English (US/UK)</option>
+                            <option value="es">Español (Spanish)</option>
+                            <option value="fr">Français (French)</option>
+                            <option value="hi">हिन्दी (Hindi)</option>
+                            <option value="zh">中文 (Chinese)</option>
+                            <option value="ur">اردو (Urdu)</option>
+                            <option value="ar">العربية (Arabic)</option>
+                            <option value="de">Deutsch (German)</option>
+                            <option value="it">Italiano (Italian)</option>
+                            <option value="pt">Português (Portuguese)</option>
+                            <option value="nl">Nederlands (Dutch)</option>
+                            <option value="ru">Русский (Russian)</option>
+                            <option value="tr">Türkçe (Turkish)</option>
+                            <option value="ja">日本語 (Japanese)</option>
+                            <option value="ko">한국어 (Korean)</option>
+                            <option value="id">Bahasa Indonesia</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black text-gray-500 uppercase ml-1">Invoice Language (Factura)</label>
+                        <select id="set-lang-inv" class="w-full p-3 border-2 rounded-xl font-bold bg-white outline-none focus:border-blue-500">
+                            <option value="en">English (US/UK)</option>
+                            <option value="es">Español (Spanish)</option>
+                            <option value="fr">Français (French)</option>
+                            <option value="hi">हिन्दी (Hindi)</option>
+                            <option value="zh">中文 (Chinese)</option>
+                            <option value="ur">اردو (Urdu)</option>
+                            <option value="ar">العربية (Arabic)</option>
+                            <option value="de">Deutsch (German)</option>
+                            <option value="it">Italiano (Italian)</option>
+                            <option value="pt">Português (Portuguese)</option>
+                            <option value="nl">Nederlands (Dutch)</option>
+                            <option value="ru">Русский (Russian)</option>
+                            <option value="tr">Türkçe (Turkish)</option>
+                            <option value="ja">日本語 (Japanese)</option>
+                            <option value="ko">한국어 (Korean)</option>
+                            <option value="id">Bahasa Indonesia</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] font-black text-gray-500 uppercase ml-1">World Currency (POS & Barcodes)</label>
+                        <select id="set-curr" class="w-full p-3 border-2 rounded-xl font-bold bg-white outline-none focus:border-blue-500">
+                            <option value="USD">USD - US Dollar ($)</option>
+                            <option value="EUR">EUR - Euro (€)</option>
+                            <option value="GBP">GBP - British Pound (£)</option>
+                            <option value="JPY">JPY - Japanese Yen (¥)</option>
+                            <option value="CNY">CNY - Chinese Yuan (¥)</option>
+                            <option value="AUD">AUD - Australian Dollar ($)</option>
+                            <option value="CAD">CAD - Canadian Dollar ($)</option>
+                            <option value="CHF">CHF - Swiss Franc (CHF)</option>
+                            <option value="INR">INR - Indian Rupee (₹)</option>
+                            <option value="PKR">PKR - Pakistani Rupee (₨)</option>
+                            <option value="KRW">KRW - South Korean Won (₩)</option>
+                            <option value="AED">AED - UAE Dirham (د.إ)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <h2 class="text-2xl font-black mb-6 uppercase italic"><i class="fa fa-percent mx-2 text-red-600"></i>Tax / IVA Configuration</h2>
+            <div class="p-6 border-2 rounded-2xl bg-red-50 border-red-200 mb-8 grid grid-cols-1 md:grid-cols-5 gap-4" dir="ltr">
+                <div class="bg-white p-4 rounded-xl border shadow-sm">
+                    <label class="text-[10px] font-black text-gray-500 uppercase block mb-2">Terminal / System Tax (%)</label>
+                    <input type="number" id="set-tax-sys" value="21" class="w-full p-3 border-2 rounded-xl font-bold bg-gray-50 outline-none focus:border-red-500">
+                </div>
+                <div class="bg-white p-4 rounded-xl border shadow-sm">
+                    <label class="text-[10px] font-black text-gray-500 uppercase block flex items-center justify-between mb-2">
+                        <span>Receipt Tax</span>
+                        <input type="checkbox" id="set-tax-rec-en" checked class="w-4 h-4 cursor-pointer">
+                    </label>
+                    <input type="number" id="set-tax-rec" value="21" class="w-full p-3 border-2 rounded-xl font-bold bg-gray-50 outline-none focus:border-red-500">
+                </div>
+                <div class="bg-white p-4 rounded-xl border shadow-sm">
+                    <label class="text-[10px] font-black text-gray-500 uppercase block flex items-center justify-between mb-2">
+                        <span>Invoice Tax</span>
+                        <input type="checkbox" id="set-tax-inv-en" checked class="w-4 h-4 cursor-pointer">
+                    </label>
+                    <input type="number" id="set-tax-inv" value="21" class="w-full p-3 border-2 rounded-xl font-bold bg-gray-50 outline-none focus:border-red-500">
+                </div>
+                
+                <div class="bg-white p-4 rounded-xl border border-purple-200 shadow-sm">
+                    <label class="text-[10px] font-black text-gray-500 uppercase block flex items-center justify-between mb-2 text-purple-700">
+                        <span>Z-Report Tax</span>
+                        <input type="checkbox" id="set-tax-z-en" checked class="w-4 h-4 cursor-pointer accent-purple-600">
+                    </label>
+                    <input type="number" id="set-tax-z" value="21" class="w-full p-3 border-2 rounded-xl font-bold bg-gray-50 outline-none focus:border-purple-500">
+                </div>
+                <div class="bg-white p-4 rounded-xl border border-purple-200 shadow-sm">
+                    <label class="text-[10px] font-black text-gray-500 uppercase block flex items-center justify-between mb-2 text-purple-700">
+                        <span>Sales PDF Tax</span>
+                        <input type="checkbox" id="set-tax-pdf-en" checked class="w-4 h-4 cursor-pointer accent-purple-600">
+                    </label>
+                    <input type="number" id="set-tax-pdf" value="21" class="w-full p-3 border-2 rounded-xl font-bold bg-gray-50 outline-none focus:border-purple-500">
+                </div>
+            </div>
+
+            <!-- NATIVE WEB USB HARDWARE CONNECTORS FOR PAKE -->
+            <h2 class="text-2xl font-black mb-6 uppercase italic"><i class="fa fa-microchip mx-2 text-orange-600"></i>Native Hardware (Iggual USB)</h2>
+            <div class="p-6 border-2 rounded-2xl bg-orange-50 border-orange-200 mb-8">
+                
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6" dir="ltr">
+                    <!-- PRINTER NATIVE WEB USB -->
+                    <div class="flex flex-col gap-2 bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+                        <div class="flex items-center gap-3 mb-2">
+                            <i class="fa fa-usb text-3xl text-blue-500"></i>
+                            <div>
+                                <h4 class="font-bold text-slate-800 text-lg">Iggual TP8001 (WebUSB Mode)</h4>
+                                <p class="text-xs text-slate-500">System automatically reconnects saved printers.</p>
+                            </div>
+                        </div>
+                        <button onclick="NativeHardware.connectUSBPrinter()" id="usb-printer-status-btn" class="w-full bg-blue-600 text-white py-4 rounded-xl font-black hover:bg-blue-700 transition-all active:scale-95 shadow-md mt-2">
+                            CONNECT IGGUAL TP8001
+                        </button>
+                        <div class="text-[10px] text-gray-600 mt-3 leading-tight bg-gray-50 p-2 rounded border border-gray-200">
+                            <strong class="text-emerald-600">AUTO-CONNECT ON LOAD:</strong><br>
+                            If you connect the printer via this button, your browser permanently remembers it. It will reconnect automatically next time you open the POS.<br><br>
+                            <strong class="text-red-500">WINDOWS ACCESS ERROR?</strong><br>
+                            Windows blocks WebUSB from normal printers. If this button fails, IGNORE IT. The system safely falls back to standard Windows printing when you click TICKET.
+                        </div>
+                    </div>
+
+                    <!-- CAIXDRAWER / BARCODE EXPLANATION -->
+                    <div class="flex flex-col gap-3 bg-white p-6 rounded-xl border border-slate-200 shadow-sm justify-center">
+                        <div>
+                            <h4 class="font-bold text-slate-800"><i class="fa fa-vault mr-2 text-emerald-600"></i>Cash Drawer</h4>
+                            <p class="text-[10px] text-slate-600 mb-2">Connects to RJ11 Port on the back of the printer.</p>
+                            <button onclick="openCashDrawer()" class="bg-emerald-100 text-emerald-800 py-3 px-4 w-full rounded-lg font-bold text-xs uppercase hover:bg-emerald-200 shadow-sm transition-all active:scale-95 mb-2">Open Drawer Now</button>
+                            
+                            <label class="text-[10px] font-black text-gray-500 uppercase flex items-center justify-between border-t pt-2 mt-2">
+                                <span>Auto Cash Drawer (Cash Only)</span>
+                                <input type="checkbox" id="set-auto-drawer" checked class="w-4 h-4 cursor-pointer accent-emerald-600">
+                            </label>
+                            <p class="text-[10px] text-slate-500 leading-tight mt-1">If enabled, the drawer will ONLY fire open automatically if the customer pays with CASH.</p>
+                        </div>
+                        
+                        <div class="mt-2 pt-3 border-t border-slate-100">
+                            <h4 class="font-bold text-slate-800"><i class="fa fa-barcode mr-2 text-slate-800"></i>Barcode Scanner</h4>
+                            <p class="text-xs text-emerald-600 font-bold">● Active (Plug & Play USB Keyboard)</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- THE BIG SAVE ALL SETTINGS BUTTON -->
+            <button onclick="saveAllSettings()" class="w-full bg-blue-600 text-white p-6 rounded-2xl font-black text-2xl hover:bg-blue-700 active:scale-95 transition-all shadow-lg border-b-4 border-blue-800">
+                <i class="fa fa-save mr-2"></i> SAVE ALL SETTINGS
+            </button>
+            <p class="text-center text-xs text-gray-500 mt-3 font-bold uppercase tracking-wider">Click to permanently save Language, Currency & Tax Rules</p>
+
+        </div>
+    </main>
+
+    <!-- MODALS -->
+    
+    <!-- PAYMENT METHOD MODAL (FOR TICKET SIMPLE) -->
+    <div id="payment-modal" class="fixed inset-0 bg-black/80 flex items-center justify-center hidden no-print z-50">
+        <div class="bg-white p-8 rounded-3xl w-[400px] shadow-2xl text-center transform transition-all">
+            <h3 class="text-2xl font-black mb-6 uppercase text-slate-800">Payment Method</h3>
+            <div class="grid grid-cols-1 gap-4">
+                <button onclick="confirmTerminalPayment('CASH')" class="bg-emerald-600 text-white p-4 rounded-xl font-black text-xl hover:bg-emerald-700 shadow-md flex items-center justify-center gap-3">
+                    <i class="fa fa-money-bill-wave"></i> CASH
+                </button>
+                <button onclick="confirmTerminalPayment('CARD')" class="bg-blue-600 text-white p-4 rounded-xl font-black text-xl hover:bg-blue-700 shadow-md flex items-center justify-center gap-3">
+                    <i class="fa fa-credit-card"></i> CARD / VISA
+                </button>
+                <button onclick="confirmTerminalPayment('BIZUM')" class="bg-teal-600 text-white p-4 rounded-xl font-black text-xl hover:bg-teal-700 shadow-md flex items-center justify-center gap-3">
+                    <i class="fa fa-mobile-screen"></i> BIZUM
+                </button>
+            </div>
+            <button onclick="closePaymentModal()" class="w-full mt-6 p-4 bg-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-300 transition-all">CANCEL</button>
+        </div>
+    </div>
+
+    <!-- MANUAL PRICE MODAL -->
+    <div id="manual-modal" class="fixed inset-0 bg-black/80 flex items-center justify-center hidden no-print z-50">
+        <div class="bg-white p-8 rounded-3xl w-[400px] shadow-2xl transform transition-all">
+            <h3 class="text-2xl font-black mb-6 text-emerald-600 uppercase italic"><i class="fa fa-plus-circle mx-2"></i><span data-i18n="ui.manualEntry">Manual Entry</span></h3>
+            <div class="space-y-4">
+                <div>
+                    <input type="text" id="manual-name" class="w-full p-3 bg-gray-50 border-2 rounded-lg font-bold uppercase focus:border-emerald-500 outline-none" placeholder="Product Details">
+                </div>
+                <div>
+                    <input type="number" id="manual-price" step="0.01" class="w-full p-4 bg-gray-50 border-2 rounded-lg font-black text-2xl text-slate-800 focus:border-emerald-500 outline-none" placeholder="0.00" dir="ltr">
+                </div>
+            </div>
+            <div class="flex gap-4 mt-8">
+                <button onclick="closeManualModal()" class="flex-1 p-4 bg-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-300 transition-all">CANCEL</button>
+                <button onclick="confirmManualEntry()" class="flex-1 p-4 bg-emerald-600 text-white font-black rounded-xl shadow-lg hover:bg-emerald-700 transition-all">ADD</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ADD BARCODE MODAL -->
+    <div id="add-barcode-modal" class="fixed inset-0 bg-black/80 flex items-center justify-center hidden no-print z-50">
+        <div class="bg-white p-8 rounded-3xl w-[500px] shadow-2xl">
+            <h3 class="text-xl font-black mb-4 text-blue-600 uppercase"><i class="fa fa-barcode mx-2"></i><span data-i18n="ui.addStockTitle">Add Stock</span>: <br><span id="add-barcode-product-name" class="text-slate-800 text-lg"></span></h3>
+            <div class="p-6 bg-blue-50 border-2 border-dashed border-blue-200 rounded-xl">
+                <p class="text-xs font-bold text-blue-400 mb-2" data-i18n="ui.scanNewCodes">SCAN BARCODES:</p>
+                <input type="text" id="append-barcode-input" class="w-full p-4 rounded-lg border font-mono uppercase text-xl shadow-inner focus:border-blue-500 outline-none" dir="ltr">
+                <div id="append-barcode-list" class="flex flex-wrap gap-2 mt-4" dir="ltr"></div>
+            </div>
+            <div class="flex gap-4 mt-6">
+                <button onclick="closeAddBarcodeModal()" class="flex-1 p-4 bg-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-300">CANCEL</button>
+                <button onclick="saveAddedBarcodes()" class="flex-1 p-4 bg-blue-600 text-white font-black rounded-xl shadow-lg hover:bg-blue-700">SAVE</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- TERMINAL FACTURA MODAL -->
+    <div id="factura-modal" class="fixed inset-0 bg-black/80 flex items-center justify-center hidden no-print z-50">
+        <div class="bg-white p-8 rounded-3xl w-[600px] shadow-2xl">
+            <h3 class="text-2xl font-black mb-4 text-blue-800 uppercase italic"><i class="fa fa-file-invoice mx-2"></i>Invoice Details</h3>
+            <div class="grid grid-cols-2 gap-4" dir="ltr">
+                <div class="col-span-2 mb-2">
+                    <input type="text" id="cust-inv-num" class="w-full p-3 bg-purple-50 border border-purple-200 rounded-lg font-bold uppercase focus:border-purple-500 outline-none" placeholder="Custom Factura Number (Leave empty to auto-generate)">
+                </div>
+                <div class="col-span-2">
+                    <input type="text" id="cust-l1" class="w-full p-3 bg-emerald-50 border rounded-lg font-bold uppercase focus:border-emerald-500 outline-none" placeholder="Line 1 (Customer Name / Company)">
+                </div>
+                <div class="col-span-2">
+                    <input type="text" id="cust-l2" class="w-full p-3 bg-gray-50 border rounded-lg font-bold uppercase" placeholder="Line 2 (NIF / CIF)">
+                </div>
+                <div>
+                    <input type="text" id="cust-l3" class="w-full p-3 bg-gray-50 border rounded-lg font-bold uppercase" placeholder="Line 3">
+                </div>
+                <div>
+                    <input type="text" id="cust-l4" class="w-full p-3 bg-gray-50 border rounded-lg font-bold uppercase" placeholder="Line 4">
+                </div>
+                <div>
+                    <input type="text" id="cust-l5" class="w-full p-3 bg-gray-50 border rounded-lg font-bold uppercase" placeholder="Line 5">
+                </div>
+                <div>
+                    <input type="text" id="cust-l6" class="w-full p-3 bg-gray-50 border rounded-lg font-bold uppercase" placeholder="Line 6">
+                </div>
+                <div class="col-span-2 mt-2">
+                    <select id="cust-payment-method" class="w-full p-3 bg-gray-50 border rounded-lg font-bold uppercase outline-none focus:border-purple-500">
+                        <option value="CASH">Payment Method: CASH / EFECTIVO</option>
+                        <option value="CARD">Payment Method: CARD / TARJETA</option>
+                        <option value="BIZUM">Payment Method: BIZUM</option>
+                        <option value="BANK TRANSFER">Payment Method: BANK TRANSFER</option>
+                    </select>
+                </div>
+            </div>
+            
+            <div class="grid grid-cols-3 gap-3 mt-6">
+                <button onclick="closeFacturaModal()" class="col-span-3 mb-2 p-3 bg-slate-200 text-slate-700 font-bold rounded-xl hover:bg-slate-300">CANCEL</button>
+                <button onclick="processFacturaPayment('THERMAL')" class="col-span-3 sm:col-span-1 p-4 bg-slate-800 text-white font-black rounded-xl shadow-lg hover:bg-black text-sm text-center border-2 border-transparent">
+                    <i class="fa fa-receipt block mb-1 text-lg"></i>PRINT THERMAL
+                </button>
+                <button onclick="processFacturaPayment('A4')" class="col-span-3 sm:col-span-2 p-4 bg-blue-600 text-white font-black rounded-xl shadow-lg hover:bg-blue-700 text-sm text-center border-2 border-blue-400">
+                    <i class="fa fa-file-pdf block mb-1 text-lg"></i>GENERATE A4 PDF
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- MAIN JAVASCRIPT -->
+    <script>
+        // ==========================================
+        // NATIVE HARDWARE CONTROLLER (PAKE READY)
+        // Iggual TP8001 / IGG315729 USB Only
+        // ==========================================
+        const NativeHardware = {
+            printerDevice: null,
+            usbEndpoint: null,
+
+            // Standard ESC/POS Commands (Iggual compliant)
+            CMD: {
+                INIT: "\x1B\x40", // ESC @
+                BOLD_ON: "\x1B\x45\x01",
+                BOLD_OFF: "\x1B\x45\x00",
+                ALIGN_CENTER: "\x1B\x61\x01",
+                ALIGN_LEFT: "\x1B\x61\x00",
+                TEXT_DOUBLE: "\x1B\x21\x30", // GS ! 48 (Double width + height)
+                TEXT_NORMAL: "\x1B\x21\x00",
+                CUT: "\x1D\x56\x41\x03", // GS V A 3
+                DRAWER_KICK: new Uint8Array([27, 112, 0, 25, 250]), // Pin 2
+                DRAWER_KICK_ALT: new Uint8Array([27, 112, 1, 25, 250]) // Pin 5
+            },
+
+            async autoConnectUSBPrinter() {
+                if (!navigator.usb) return;
+                try {
+                    const devices = await navigator.usb.getDevices();
+                    if (devices.length > 0) {
+                        const device = devices[0];
+                        await device.open();
+                        if (device.configuration === null) await device.selectConfiguration(1);
+
+                        let endpointNumber = null, interfaceNumber = null;
+                        for (let iface of device.configuration.interfaces) {
+                            for (let alt of iface.alternates) {
+                                for (let ep of alt.endpoints) {
+                                    if (ep.direction === 'out') { endpointNumber = ep.endpointNumber; interfaceNumber = iface.interfaceNumber; break; }
+                                }
+                                if (endpointNumber !== null) break;
+                            }
+                            if (endpointNumber !== null) break;
+                        }
+                        if (interfaceNumber !== null) {
+                            await device.claimInterface(interfaceNumber);
+                            this.printerDevice = device;
+                            this.usbEndpoint = endpointNumber;
+                            const btn = document.getElementById('usb-printer-status-btn');
+                            if(btn) { btn.innerHTML = '<i class="fa fa-check mr-2"></i> TP8001 CONNECTED'; btn.classList.replace('bg-blue-600', 'bg-emerald-600'); }
+                        }
+                    }
+                } catch (err) { console.log("Silent auto-connect failed or device busy:", err); }
+            },
+
+            async connectUSBPrinter() {
+                if (!navigator.usb) {
+                    alert("WebUSB is not supported by your current browser. Please use Google Chrome or Microsoft Edge.");
+                    return;
+                }
+                try {
+                    // Match standard USB Printer classes, and Vendor Specific classes
+                    const device = await navigator.usb.requestDevice({ 
+                        filters:[
+                            { classCode: 7 },   // Standard Printer
+                            { classCode: 255 }, // Vendor-specific (Often used by Asian/Iggual chips)
+                            { classCode: 0 }    // Interface-level defined
+                        ] 
+                    });
+                    
+                    await device.open();
+                    if (device.configuration === null) { await device.selectConfiguration(1); }
+
+                    let endpointNumber = null;
+                    let interfaceNumber = null;
+                    for (let iface of device.configuration.interfaces) {
+                        for (let alt of iface.alternates) {
+                            for (let ep of alt.endpoints) {
+                                if (ep.direction === 'out') {
+                                    endpointNumber = ep.endpointNumber;
+                                    interfaceNumber = iface.interfaceNumber;
+                                    break;
+                                }
+                            }
+                            if (endpointNumber !== null) break;
+                        }
+                        if (endpointNumber !== null) break;
+                    }
+
+                    if (interfaceNumber === null) throw new Error("No OUT endpoint found. This device might not be a standard printer.");
+
+                    await device.claimInterface(interfaceNumber);
+                    this.printerDevice = device;
+                    this.usbEndpoint = endpointNumber;
+                    
+                    const btn = document.getElementById('usb-printer-status-btn');
+                    if(btn) {
+                        btn.innerHTML = '<i class="fa fa-check mr-2"></i> TP8001 CONNECTED';
+                        btn.classList.replace('bg-blue-600', 'bg-emerald-600');
+                    }
+                    alert("✅ Iggual TP8001 connected via Native USB successfully! It will now auto-reconnect in the future.");
+                } catch (err) {
+                    console.error("USB Connection Error:", err);
+                    let msg = "Connection Failed!\n\nReason: " + err.name + " - " + err.message + "\n\n";
+                    if (err.name === 'SecurityError' || err.name === 'NetworkError' || err.message.toLowerCase().includes('access denied')) {
+                        msg += "🚨 WINDOWS BLOCKED ACCESS 🚨\nWindows prevents browsers from directly accessing printers because it reserves them for the standard Print Spooler.\n\nTo fix this:\nYou MUST download 'Zadig', select your printer, and replace its driver with 'WinUSB'.\n\nIf you don't want to mess with drivers, DO NOT use this connect button. Just click 'TICKET SIMPLE' on the Terminal screen and the POS will print automatically via Windows.";
+                    } else if (err.name === 'NotFoundError') {
+                        msg += "You cancelled the selection or no compatible printer was found in the list.";
+                    } else {
+                        msg += "Please ensure the printer is turned on and connected via USB.";
+                    }
+                    alert(msg);
+                }
+            },
+
+            async sendRawCommand(uint8Array) {
+                if (!this.printerDevice || this.usbEndpoint === null) {
+                    console.warn("No native USB printer connected.");
+                    return false;
+                }
+                try {
+                    await this.printerDevice.transferOut(this.usbEndpoint, uint8Array);
+                    return true;
+                } catch (e) {
+                    console.error("Send command error:", e);
+                    return false;
+                }
+            }
+        };
+
+        // ==========================================
+        // SYSTEM CONFIGURATION & DICTIONARIES
+        // ==========================================
+        const i18n = {
+            en: { ui: { pinPlaceholder: "Enter System PIN", unlock: "UNLOCK SYSTEM", authOnly: "Authorized Personnel Only", navTerminal: "Terminal", navTermStock: "Terminal Stock", navAddStock: "Add Stock", navInv: "Inventory", navLog: "Sales Log", navSet: "Settings", backup: "BACKUP", restore: "RESTORE", logout: "LOGOUT", iva: "Tax", totalP: "Total Payable", btnTicket: "SIMPLE TICKET", btnInvoice: "INVOICE (PDF)", scan: "SCAN BARCODE", addPrice: "Add Price", clear: "Clear", openDrawer: "Open Drawer", voidTrans: "Void Transaction", catTerminal: "Terminal Categories", create: "CREATE", createTouchProd: "Create Touch Product", saveTerminalBtn: "SAVE IN TERMINAL", prodNamePh: "Product Name / Details", addStockTitle: "Add Stock (Scanner)", scanNewCodes: "SCAN BARCODES NOW:", saveInvBtn: "SAVE TO INVENTORY", searchPh: "Search products...", colProduct: "Product", colCategory: "Category", colPrice: "Price", colStock: "Available Stock", colAction: "Action", statTotal: "TOTAL REVENUE", statUnits: "UNITS SOLD", statTrans: "TRANSACTIONS", zReportBtn: "Z-REPORT (TICKET)", manualEntry: "Manual Entry" }, rec: { ticket: "Ticket", date: "Date", item: "Item", total: "TOTAL", taxInc: "Tax Included", thanks: "*** THANKS FOR YOUR PURCHASE ***", noReturns: "No returns accepted" }, inv: { title: "INVOICE", date: "Date", billTo: "BILL TO / CUSTOMER:", company: "Company:", address: "Address:", phone: "Phone:", desc: "Product Description", tax: "Tax", base: "Tax Base", total: "TOTAL", legal: "Legal Notice: Protected data compliant with regulations. Official mercantile document." } },
+            es: { ui: { pinPlaceholder: "Introducir PIN", unlock: "DESBLOQUEAR SISTEMA", authOnly: "Sólo Personal Autorizado", navTerminal: "Terminal", navTermStock: "Stock Táctil", navAddStock: "Añadir Stock", navInv: "Inventario", navLog: "Ventas", navSet: "Ajustes", backup: "COPIA", restore: "RESTAURAR", logout: "SALIR", iva: "IVA", totalP: "Total a Pagar", btnTicket: "TICKET SIMPLE", btnInvoice: "FACTURA (PDF)", scan: "ESCANEAR BARCODE", addPrice: "Añadir Precio", clear: "Limpiar", openDrawer: "Abrir Cajón", voidTrans: "Borrar Transacción", catTerminal: "Categorías del Terminal", create: "CREAR", createTouchProd: "Crear Producto Táctil", saveTerminalBtn: "GUARDAR EN TERMINAL", prodNamePh: "Nombre / Detalles", addStockTitle: "Añadir Stock (Escáner)", scanNewCodes: "ESCANEÉ LOS BARCODES AHORA:", saveInvBtn: "GUARDAR EN INVENTARIO", searchPh: "Buscar producto...", colProduct: "Producto", colCategory: "Categoría", colPrice: "Precio", colStock: "Stock", colAction: "Acciones", statTotal: "TOTAL RECAUDADO", statUnits: "UNIDADES VENDIDAS", statTrans: "TRANSACCIONES", zReportBtn: "CIERRE Z (TICKET)", manualEntry: "Entrada Manual" }, rec: { ticket: "Ticket", date: "Fecha", item: "Art.", total: "TOTAL", taxInc: "IVA Incluido", thanks: "*** GRACIAS POR SU COMPRA ***", noReturns: "No se admiten devoluciones" }, inv: { title: "FACTURA", date: "Fecha", billTo: "CLIENTE / FACTURAR A:", company: "Compañía:", address: "Dirección:", phone: "Teléfono:", desc: "Descripción del Producto", tax: "IVA", base: "Base Imponible", total: "TOTAL", legal: "Aviso Legal y RGPD: Sus datos están protegidos. Documento mercantil válido." } },
+            fr: { ui: { pinPlaceholder: "Saisir PIN", unlock: "DÉVERROUILLER", authOnly: "Personnel Autorisé Uniquement", navTerminal: "Terminal", navTermStock: "Stock Tactile", navAddStock: "Ajouter Stock", navInv: "Inventaire", navLog: "Ventes", navSet: "Paramètres", backup: "SAUVEGARDE", restore: "RESTAURAR", logout: "QUITTER", iva: "TVA", totalP: "Total à Payer", btnTicket: "TICKET SIMPLE", btnInvoice: "FACTURE (PDF)", scan: "SCANNER BARCODE", addPrice: "Ajouter Prix", clear: "Effacer", openDrawer: "Ouvrir Tiroir", voidTrans: "Annuler Trans.", catTerminal: "Catégories", create: "CRÉER", createTouchProd: "Créer Produit Tactile", saveTerminalBtn: "SAUVEGARDER", prodNamePh: "Nom du produit", addStockTitle: "Ajouter Stock", scanNewCodes: "SCANNEZ LES CODES :", saveInvBtn: "SAUVEGARDER", searchPh: "Chercher...", colProduct: "Produit", colCategory: "Catégorie", colPrice: "Prix", colStock: "Stock", colAction: "Action", statTotal: "REVENU TOTAL", statUnits: "UNITÉS VENDUES", statTrans: "TRANSACTIONS", zReportBtn: "RAPPORT Z", manualEntry: "Saisie Manuelle" }, rec: { ticket: "Ticket", date: "Date", item: "Art.", total: "TOTAL", taxInc: "TVA Incluse", thanks: "*** MERCI ***", noReturns: "Pas de retour" }, inv: { title: "FACTURE", date: "Date", billTo: "FACTURER À :", company: "Société :", address: "Adresse :", phone: "Téléphone :", desc: "Description", tax: "TVA", base: "Base", total: "TOTAL", legal: "Document officiel valide." } },
+            hi: { ui: { pinPlaceholder: "पिन दर्ज करें", unlock: "अनलॉक करें", authOnly: "केवल अधिकृत", navTerminal: "टर्मिनल", navTermStock: "टर्मिनल स्टॉक", navAddStock: "स्टॉक जोड़ें", navInv: "इन्वेंटरी", navLog: "बिक्री रिकॉर्ड", navSet: "सेटिंग्स", backup: "बैकअप", restore: "पुनर्स्थापित करें", logout: "लॉग आउट", iva: "कर (Tax)", totalP: "कुल देय", btnTicket: "रसीद", btnInvoice: "चालान (PDF)", scan: "बारकोड स्कैन", addPrice: "मूल्य जोड़ें", clear: "साफ़ करें", openDrawer: "गल्ला खोलें", voidTrans: "रद्द करें", catTerminal: "श्रेणियाँ", create: "बनाएं", createTouchProd: "उत्पाद बनाएं", saveTerminalBtn: "सहेजें", prodNamePh: "उत्पाद का नाम", addStockTitle: "स्टॉक जोड़ें", scanNewCodes: "स्कैन करें:", saveInvBtn: "सहेजें", searchPh: "खोजें...", colProduct: "उत्पाद", colCategory: "श्रेणी", colPrice: "मूल्य", colStock: "स्टॉक", colAction: "कार्रवाई", statTotal: "कुल आय", statUnits: "इकाइयाँ", statTrans: "लेन-देन", zReportBtn: "Z-रिपोर्ट", manualEntry: "मैनुअल प्रविष्टि" }, rec: { ticket: "रसीद", date: "दिनांक", item: "वस्तु", total: "कुल", taxInc: "कर सहित", thanks: "*** धन्यवाद ***", noReturns: "वापसी नहीं" }, inv: { title: "चालान", date: "दिनांक", billTo: "ग्राहक:", company: "कंपनी:", address: "पता:", phone: "फोन:", desc: "उत्पाद विवरण", tax: "कर (Tax)", base: "कर आधार", total: "कुल", legal: "आधिकारिक दस्तावेज।" } },
+            zh: { ui: { pinPlaceholder: "输入密码", unlock: "解锁系统", authOnly: "仅限授权人员", navTerminal: "终端", navTermStock: "终端库存", navAddStock: "添加库存", navInv: "库存", navLog: "销售记录", navSet: "设置", backup: "备份", restore: "恢复", logout: "登出", iva: "税金", totalP: "应付总额", btnTicket: "普通小票", btnInvoice: "发票 (PDF)", scan: "扫描条码", addPrice: "添加价格", clear: "清除", openDrawer: "打开钱箱", voidTrans: "取消交易", catTerminal: "终端分类", create: "创建", createTouchProd: "创建触屏产品", saveTerminalBtn: "保存到终端", prodNamePh: "产品名称", addStockTitle: "添加库存 (扫描)", scanNewCodes: "现在扫描条码:", saveInvBtn: "保存到库存", searchPh: "搜索产品...", colProduct: "产品", colCategory: "分类", colPrice: "价格", colStock: "可用库存", colAction: "操作", statTotal: "总收入", statUnits: "售出数量", statTrans: "交易笔数", zReportBtn: "Z-报告", manualEntry: "手动输入" }, rec: { ticket: "小票", date: "日期", item: "项目", total: "总计", taxInc: "含税", thanks: "*** 感谢您的购买 ***", noReturns: "不接受退货" }, inv: { title: "发票", date: "日期", billTo: "客户:", company: "公司:", address: "地址:", phone: "电话:", desc: "产品描述", tax: "税", base: "税基", total: "总计", legal: "正式商业文件。" } },
+            ur: { ui: { pinPlaceholder: "سسٹم پن درج کریں", unlock: "سسٹم انلاک کریں", authOnly: "صرف مجاز عملہ", navTerminal: "ٹرمینل", navTermStock: "ٹرمینل اسٹاک", navAddStock: "اسٹاک شامل کریں", navInv: "انوینٹری", navLog: "فروخت کا ریکارڈ", navSet: "ترتیبات", backup: "بیک اپ", restore: "بحال کریں", logout: "لاگ آؤٹ", iva: "ٹیکس", totalP: "کل قابل ادائیگی", btnTicket: "سادہ رسید", btnInvoice: "انوائس (PDF)", scan: "بارکوڈ اسکین کریں", addPrice: "قیمت شامل کریں", clear: "صاف کریں", openDrawer: "دراز کھولیں", voidTrans: "منسوخ کریں", catTerminal: "کیٹیگریز", create: "بنائیں", createTouchProd: "پروڈکٹ بنائیں", saveTerminalBtn: "محفوظ کریں", prodNamePh: "پروڈکٹ کا نام", addStockTitle: "اسٹاک شامل کریں", scanNewCodes: "اسکین کریں:", saveInvBtn: "محفوظ کریں", searchPh: "تلاش کریں...", colProduct: "پروڈکٹ", colCategory: "کیٹیگری", colPrice: "قیمت", colStock: "اسٹاک", colAction: "عمل", statTotal: "کل آمدنی", statUnits: "فروخت شدہ", statTrans: "ٹرانزیکشنز", zReportBtn: "Z-رپورٹ", manualEntry: "دستی اندراج" }, rec: { ticket: "رسید", date: "تاریخ", item: "آئٹitem", total: "کل", taxInc: "ٹیکس شامل ہے", thanks: "*** شکریہ ***", noReturns: "واپسی قبول نہیں" }, inv: { title: "انوائس", date: "تاریخ", billTo: "گاہک:", company: "کمپنی:", address: "پتہ:", phone: "فون:", desc: "تفصیل", tax: "ٹیکس", base: "ٹیکس کی بنیاد", total: "کل", legal: "سرکاری تجارتی دستاویز۔" } },
+            ar: { ui: { pinPlaceholder: "أدخل الرمز", unlock: "فتح النظام", authOnly: "للموظفين فقط", navTerminal: "المحطة", navTermStock: "مخزون المحطة", navAddStock: "إضافة مخزون", navInv: "المستودع", navLog: "سجل المبيعات", navSet: "الإعدادات", backup: "نسخ احتياطي", restore: "استعادة", logout: "خروج", iva: "الضريبة", totalP: "الإجمالي", btnTicket: "تذكرة", btnInvoice: "فاتورة (PDF)", scan: "مسح الباركود", addPrice: "إضافة سعر", clear: "مسح", openDrawer: "فتح الدرج", voidTrans: "إلغاء", catTerminal: "الفئات", create: "إنشاء", createTouchProd: "إنشاء منتج", saveTerminalBtn: "حفظ", prodNamePh: "اسم المنتج", addStockTitle: "إضافة مخزون", scanNewCodes: "امسح الباركود:", saveInvBtn: "حفظ", searchPh: "بحث...", colProduct: "المنتج", colCategory: "الفئة", colPrice: "السعر", colStock: "المخزون", colAction: "إجراء", statTotal: "إجمالي الإيرادات", statUnits: "الوحدات المباعة", statTrans: "العمليات", zReportBtn: "تقرير Z", manualEntry: "إدخال يدوي" }, rec: { ticket: "التذكرة", date: "التاريخ", item: "عنصر", total: "الإجمالي", taxInc: "شامل الضريبة", thanks: "*** شكراً لكم ***", noReturns: "لا إرجاع" }, inv: { title: "فاتورة", date: "التاريخ", billTo: "إلى:", company: "الشركة:", address: "العنوان:", phone: "الهاتف:", desc: "الوصف", tax: "الضريبة", base: "الأساس", total: "الإجمالي", legal: "وثيقة رسمية." } },
+            de: { ui: { pinPlaceholder: "PIN eingeben", unlock: "ENTSPERREN", authOnly: "Nur für befugtes Personal", navTerminal: "Kasse", navTermStock: "Touch-Bestand", navAddStock: "Bestand hinzufügen", navInv: "Inventar", navLog: "Verkäufe", navSet: "Einstellungen", backup: "BACKUP", restore: "WIEDERHERSTELLEN", logout: "ABMELDEN", iva: "MwSt.", totalP: "Zu zahlen", btnTicket: "BON", btnInvoice: "RECHNUNG (PDF)", scan: "BARCODE SCANNEN", addPrice: "Preis hinzu", clear: "Löschen", openDrawer: "Kasse öffnen", voidTrans: "Stornieren", catTerminal: "Kategorien", create: "ERSTELLEN", createTouchProd: "Produkt erstellen", saveTerminalBtn: "SPEICHERN", prodNamePh: "Produktname", addStockTitle: "Bestand hinzufügen", scanNewCodes: "SCANNEN:", saveInvBtn: "SPEICHERN", searchPh: "Suchen...", colProduct: "Produkt", colCategory: "Kategorie", colPrice: "Preis", colStock: "Bestand", colAction: "Aktion", statTotal: "EINNAHMEN", statUnits: "VERKAUFTE", statTrans: "TRANSAKTIONEN", zReportBtn: "Z-ABSCHLAG", manualEntry: "Manuelle Eingabe" }, rec: { ticket: "Bon", date: "Datum", item: "Art.", total: "SUMME", taxInc: "Inkl. MwSt.", thanks: "*** DANKE ***", noReturns: "Keine Rückgabe" }, inv: { title: "RECHNUNG", date: "Datum", billTo: "RECHNUNG AN:", company: "Firma:", address: "Adresse:", phone: "Telefon:", desc: "Beschreibung", tax: "MwSt.", base: "Netto", total: "SUMME", legal: "Offizielles Dokument." } },
+            it: { ui: { pinPlaceholder: "Inserisci PIN", unlock: "SBLOCCA", authOnly: "Solo Personale Autorizzato", navTerminal: "Terminale", navTermStock: "Stock Touch", navAddStock: "Aggiungi Stock", navInv: "Inventario", navLog: "Vendite", navSet: "Impostazioni", backup: "BACKUP", restore: "RIPRISTINA", logout: "ESCI", iva: "IVA", totalP: "Totale", btnTicket: "SCONTRINO", btnInvoice: "FATTURA (PDF)", scan: "SCANSIONA BARCODE", addPrice: "Aggiungi Prezzo", clear: "Pulisci", openDrawer: "Apri Cassa", voidTrans: "Annulla", catTerminal: "Categorie", create: "CREA", createTouchProd: "Crea Prodotto", saveTerminalBtn: "SALVA", prodNamePh: "Nome Prodotto", addStockTitle: "Aggiungi Stock", scanNewCodes: "SCANSIONA:", saveInvBtn: "SALVA INVENTARIO", searchPh: "Cerca...", colProduct: "Prodotto", colCategory: "Categoria", colPrice: "Prezzo", colStock: "Stock", colAction: "Azione", statTotal: "RICAVO TOTALE", statUnits: "UNITÀ VENDUTE", statTrans: "TRANSAZIONI", zReportBtn: "CHIUSURA Z", manualEntry: "Manuale" }, rec: { ticket: "Scontrino", date: "Data", item: "Art.", total: "TOTALE", taxInc: "IVA Inclusa", thanks: "*** GRAZIE ***", noReturns: "Nessun reso" }, inv: { title: "FATTURA", date: "Data", billTo: "CLIENTE:", company: "Azienda:", address: "Indirizzo:", phone: "Telefono:", desc: "Descrizione", tax: "IVA", base: "Imponibile", total: "TOTALE", legal: "Documento ufficiale." } },
+            pt: { ui: { pinPlaceholder: "Introduzir PIN", unlock: "DESBLOQUEAR", authOnly: "Apenas Pessoal", navTerminal: "Terminal", navTermStock: "Stock Touch", navAddStock: "Adicionar Stock", navInv: "Inventário", navLog: "Vendas", navSet: "Configurações", backup: "BACKUP", restore: "RESTAURAR", logout: "SAIR", iva: "IVA", totalP: "Total a Pagar", btnTicket: "TALÃO", btnInvoice: "FATURA (PDF)", scan: "ESCANEAR BARCODE", addPrice: "Adicionar Preço", clear: "Limpar", openDrawer: "Abrir Caixa", voidTrans: "Cancelar", catTerminal: "Categorias", create: "CRIAR", createTouchProd: "Criar Produto", saveTerminalBtn: "SALVAR", prodNamePh: "Nome do Produto", addStockTitle: "Adicionar Stock", scanNewCodes: "ESCANEAR:", saveInvBtn: "SALVAR", searchPh: "Procurar...", colProduct: "Produto", colCategory: "Categoria", colPrice: "Preço", colStock: "Stock", colAction: "Ação", statTotal: "RECEITA TOTAL", statUnits: "UNIDADES VENDIDAS", statTrans: "TRANSAÇÕES", zReportBtn: "FECHO Z", manualEntry: "Manual" }, rec: { ticket: "Talão", date: "Data", item: "Art.", total: "TOTAL", taxInc: "IVA Incluído", thanks: "*** OBRIGADO ***", noReturns: "Sem devoluções" }, inv: { title: "FATURA", date: "Data", billTo: "CLIENTE:", company: "Empresa:", address: "Morada:", phone: "Telefone:", desc: "Descrição", tax: "IVA", base: "Base Tributável", total: "TOTAL", legal: "Documento oficial." } },
+            nl: { ui: { pinPlaceholder: "Voer PIN in", unlock: "ONTGRENDELEN", authOnly: "Alleen bevoegd", navTerminal: "Terminal", navTermStock: "Terminal Voorraad", navAddStock: "Voorraad Toevoegen", navInv: "Inventaris", navLog: "Verkopen", navSet: "Instellingen", backup: "BACK-UP", restore: "HERSTELLEN", logout: "UITLOGGEN", iva: "BTW", totalP: "Totaal te betalen", btnTicket: "TICKET", btnInvoice: "FACTUUR (PDF)", scan: "SCAN BARCODE", addPrice: "Prijs toevoegen", clear: "Wissen", openDrawer: "Kassalade Openen", voidTrans: "Annuleren", catTerminal: "Categorieën", create: "AANMAKEN", createTouchProd: "Product Aanmaken", saveTerminalBtn: "OPSLAAN", prodNamePh: "Productnaam", addStockTitle: "Toevoegen", scanNewCodes: "SCAN:", saveInvBtn: "OPSLAAN", searchPh: "Zoeken...", colProduct: "Product", colCategory: "Categorie", colPrice: "Prijs", colStock: "Voorraad", colAction: "Actie", statTotal: "OPBRENGST", statUnits: "VERKOCHTE EENHEDEN", statTrans: "TRANSACTIES", zReportBtn: "Z-RAPPORT", manualEntry: "Handmatig" }, rec: { ticket: "Ticket", date: "Datum", item: "Item", total: "TOTAAL", taxInc: "Inclusief BTW", thanks: "*** BEDANKT ***", noReturns: "Geen retour" }, inv: { title: "FACTUUR", date: "Datum", billTo: "KLANT:", company: "Bedrijf:", address: "Adres:", phone: "Telefoon:", desc: "Beschrijving", tax: "BTW", base: "Netto", total: "TOTAAL", legal: "Officieel document." } },
+            ru: { ui: { pinPlaceholder: "Введите PIN", unlock: "РАЗБЛОКИРОВАТЬ", authOnly: "Только для персонала", navTerminal: "Терминал", navTermStock: "Сенсорный склад", navAddStock: "Добавить на склад", navInv: "Инвентарь", navLog: "Журнал продаж", navSet: "Настройки", backup: "БЕКАП", restore: "ВОССТАНОВИТЬ", logout: "ВЫЙТИ", iva: "НДС", totalP: "К оплате", btnTicket: "ЧЕК", btnInvoice: "СЧЕТ (PDF)", scan: "ШТРИХКОД", addPrice: "Добавить цену", clear: "Очистить", openDrawer: "Открыть кассу", voidTrans: "Отменить", catTerminal: "Категории", create: "СОЗДАТЬ", createTouchProd: "Создать продукт", saveTerminalBtn: "СОХРАНИТЬ", prodNamePh: "Название", addStockTitle: "Добавить на склад", scanNewCodes: "СКАНИРУЙТЕ:", saveInvBtn: "СОХРАНИТЬ", searchPh: "Поиск...", colProduct: "Продукт", colCategory: "Категория", colPrice: "Цена", colStock: "Сток", colAction: "Действие", statTotal: "ВЫРУЧКА", statUnits: "ПРОДАНО ЕЕ.", statTrans: "ТРАНЗАКЦИИ", zReportBtn: "Z-ОТЧЕТ", manualEntry: "Ручной ввод" }, rec: { ticket: "Чек", date: "Дата", item: "Позиция", total: "ИТОГО", taxInc: "НДС включен", thanks: "*** СПАСИБО ***", noReturns: "Возврат не принимается" }, inv: { title: "СЧЕТ", date: "Дата", billTo: "ПОКУПАТЕЛЬ:", company: "Компания:", address: "Адрес:", phone: "Телефон:", desc: "Описание", tax: "НДС", base: "Налоговая база", total: "ИТОГО", legal: "Официальный документ." } },
+            tr: { ui: { pinPlaceholder: "PIN Girin", unlock: "KİLİDİ AÇ", authOnly: "Yalnızca Yetkili", navTerminal: "Terminal", navTermStock: "Terminal Stoğu", navAddStock: "Stok Ekle", navInv: "Envanter", navLog: "Satış Geçmişi", navSet: "Ayarlar", backup: "YEDEKLE", restore: "GERİ YÜKLE", logout: "ÇIKIŞ", iva: "KDV", totalP: "Ödenecek Tutar", btnTicket: "FİŞ", btnInvoice: "FATURA (PDF)", scan: "BARKOD OKUT", addPrice: "Fiyat Ekle", clear: "Temizle", openDrawer: "Çekmece Aç", voidTrans: "İptal Et", catTerminal: "Kategoriler", create: "OLUŞTUR", createTouchProd: "Ürün Oluştur", saveTerminalBtn: "KAYDET", prodNamePh: "Ürün Adı", addStockTitle: "Stok Ekle", scanNewCodes: "OKUTUN:", saveInvBtn: "KAYDET", searchPh: "Ara...", colProduct: "Ürün", colCategory: "Kategori", colPrice: "Fiyat", colStock: "Stok", colAction: "İşlem", statTotal: "TOPLAM GELİR", statUnits: "SATILAN", statTrans: "İŞLEMLER", zReportBtn: "Z-RAPORU", manualEntry: "Manuel Giriş" }, rec: { ticket: "Fiş", date: "Tarih", item: "Ürün", total: "TOPLAM", taxInc: "KDV Dahil", thanks: "*** TEŞEKKÜRLER ***", noReturns: "İade kabul edilmez" }, inv: { title: "FATURA", date: "Tarih", billTo: "MÜŞTERİ:", company: "Şirket:", address: "Adres:", phone: "Telefon:", desc: "Açıklama", tax: "KDV", base: "Vergi Matrahı", total: "TOPLAM", legal: "Resmi belgedir." } },
+            ja: { ui: { pinPlaceholder: "PINを入力", unlock: "ロック解除", authOnly: "関係者のみ", navTerminal: "ターミナル", navTermStock: "ターミナル在庫", navAddStock: "在庫を追加", navInv: "在庫", navLog: "販売履歴", navSet: "設定", backup: "バックアップ", restore: "復元", logout: "ログアウト", iva: "税金", totalP: "お支払い総額", btnTicket: "チケット", btnInvoice: "請求書 (PDF)", scan: "スキャン", addPrice: "価格を追加", clear: "クリア", openDrawer: "ドロワーを開く", voidTrans: "取消", catTerminal: "カテゴリ", create: "作成", createTouchProd: "製品を作成", saveTerminalBtn: "保存", prodNamePh: "製品名", addStockTitle: "在庫を追加", scanNewCodes: "スキャン:", saveInvBtn: "保存", searchPh: "検索...", colProduct: "製品", colCategory: "カテゴリ", colPrice: "価格", colStock: "在庫", colAction: "アクション", statTotal: "総収益", statUnits: "販売数", statTrans: "取引数", zReportBtn: "Zレポート", manualEntry: "手動入力" }, rec: { ticket: "チケット", date: "日付", item: "項目", total: "合計", taxInc: "税込み", thanks: "*** ありがとうございます ***", noReturns: "返品不可" }, inv: { title: "請求書", date: "日付", billTo: "請求先:", company: "会社名:", address: "住所:", phone: "電話番号:", desc: "説明", tax: "税金", base: "課税標準", total: "合計", legal: "正式な商業文書。" } },
+            ko: { ui: { pinPlaceholder: "PIN 입력", unlock: "잠금 해제", authOnly: "관계자 외 출입금지", navTerminal: "단말기", navTermStock: "터치 재고", navAddStock: "재고 추가", navInv: "인벤토리", navLog: "판매 기록", navSet: "설정", backup: "백업", restore: "복원", logout: "로그아웃", iva: "세금", totalP: "결제 금액", btnTicket: "영수증", btnInvoice: "인보이스 (PDF)", scan: "바코드 스캔", addPrice: "가격 추가", clear: "지우기", openDrawer: "금전함 열기", voidTrans: "취소", catTerminal: "카테고 카테고리", create: "생성", createTouchProd: "상품 생성", saveTerminalBtn: "저장", prodNamePh: "상품명", addStockTitle: "재고 추가", scanNewCodes: "스캔:", saveInvBtn: "저장", searchPh: "검색...", colProduct: "상품", colCategory: "카테고리", colPrice: "가격", 고Stock: "재고", colAction: "동작", statTotal: "총 수익", statUnits: "판매 수량", statTrans: "거래 건수", zReportBtn: "Z-리포트", manualEntry: "수동 입력" }, rec: { ticket: "영수증", date: "날짜", item: "항목", total: "합계", taxInc: "세금 포함", thanks: "*** 감사합니다 ***", noReturns: "반품 불가" }, inv: { title: "인보이스", date: "날짜", billTo: "청구 대상:", company: "회사:", address: "주소:", phone: "전화번호:", desc: "설명", tax: "세금", base: "과세 표준", total: "합계", legal: "공식 문서." } },
+            id: { ui: { pinPlaceholder: "Masukkan PIN", unlock: "BUKA KUNCI", authOnly: "Hanya Personel", navTerminal: "Terminal", navTermStock: "Stok Terminal", navAddStock: "Tambah Stok", navInv: "Inventaris", navLog: "Catatan", navSet: "Pengaturan", backup: "CADANGAN", restore: "PULIHKAN", logout: "KELUAR", iva: "Pajak", totalP: "Total Bayar", btnTicket: "STRUK", btnInvoice: "FAKTUR (PDF)", scan: "PINDAI BARCODE", addPrice: "Tambah Harga", clear: "Hapus", openDrawer: "Buka Laci", voidTrans: "Batal Trans.", catTerminal: "Kategori", create: "BUAT", createTouchProd: "Buat Produk", saveTerminalBtn: "SIMPAN", prodNamePh: "Nama Produk", addStockTitle: "Tambah Stok", scanNewCodes: "PINDAI:", saveInvBtn: "SIMPAN", searchPh: "Cari...", colProduct: "Produk", colCategory: "Kategori", colPrice: "Harga", colStock: "Stok", colAction: "Aksi", statTotal: "TOTAL PENDAPATAN", statUnits: "UNIT TERJUAL", statTrans: "TRANSAKSI", zReportBtn: "LAPORAN Z", manualEntry: "Manual" }, rec: { ticket: "Struk", date: "Tanggal", item: "Item", total: "TOTAL", taxInc: "Termasuk Pajak", thanks: "*** TERIMA KASIH ***", noReturns: "Tidak menerima pengembalian" }, inv: { title: "FAKTUR", date: "Tanggal", billTo: "KEPADA:", company: "Perusahaan:", address: "Alamat:", phone: "Telepon:", desc: "Deskripsi", tax: "Pajak", base: "Dasar Pajak", total: "TOTAL", legal: "Dokumen resmi." } }
+        };
+
+        function safeJSONParse(key, fallback) {
+            try { const data = localStorage.getItem(key); return data ? JSON.parse(data) : fallback; } 
+            catch(e) { console.warn(`Corrupt data in ${key}. Resetting.`); return fallback; }
+        }
+
+        let rawConfig = safeJSONParse('euro_pro_config', {});
+        let localConfig = {
+            sysLang: rawConfig.sysLang || 'en', recLang: rawConfig.recLang || 'en', invLang: rawConfig.invLang || 'en', currency: rawConfig.currency || 'USD',
+            sysTaxRate: parseFloat(rawConfig.sysTaxRate) ?? 21,
+            recTaxEnabled: rawConfig.recTaxEnabled ?? true,
+            recTaxRate: parseFloat(rawConfig.recTaxRate) ?? 21,
+            invTaxEnabled: rawConfig.invTaxEnabled ?? true,
+            invTaxRate: parseFloat(rawConfig.invTaxRate) ?? 21,
+            zTaxEnabled: rawConfig.zTaxEnabled ?? true,
+            zTaxRate: parseFloat(rawConfig.zTaxRate) ?? 21,
+            pdfTaxEnabled: rawConfig.pdfTaxEnabled ?? true,
+            pdfTaxRate: parseFloat(rawConfig.pdfTaxRate) ?? 21,
+            autoDrawer: rawConfig.autoDrawer !== false // Default to true if undefined
+        };
+
+        let inventory = safeJSONParse('euro_pro_inv',[]);
+        let history = safeJSONParse('euro_pro_hist',[]);
+        let categories = safeJSONParse('euro_pro_cats',[]);
+        let customFacturas = safeJSONParse('euro_pro_custom_facturas',[]);
+        let cart =[]; let tempBarcodes =[]; let activeCategoryId = null; let currentCustomFacturaItems =[];
+        const SYSTEM_PIN = "08001"; 
+
+        window.onload = () => {
+            initSettingsUI(); applySettings(); 
+            if(sessionStorage.getItem('euro_logged')) document.getElementById('login-screen').style.display = 'none';
+            renderCategoriesMgmt(); renderCategoryDropdown(); renderTerminalCategories(); renderInventoryManagement(); renderHistory(); renderFacturaHistory(); checkLowStock();
+            bcGeneratePreview();
+            NativeHardware.autoConnectUSBPrinter(); // AUTO CONNECT PREVIOUSLY PAIRED USB DEVICES
+        };
+
+        function initSettingsUI() {
+            const setVal = (id, val) => { const el = document.getElementById(id); if(el) el.value = val; };
+            const setCheck = (id, val) => { const el = document.getElementById(id); if(el) el.checked = val; };
+            setVal('set-lang-sys', localConfig.sysLang); setVal('set-lang-rec', localConfig.recLang); setVal('set-lang-inv', localConfig.invLang); setVal('set-curr', localConfig.currency);
+            setVal('set-tax-sys', localConfig.sysTaxRate); setCheck('set-tax-rec-en', localConfig.recTaxEnabled); setVal('set-tax-rec', localConfig.recTaxRate);
+            setCheck('set-tax-inv-en', localConfig.invTaxEnabled); setVal('set-tax-inv', localConfig.invTaxRate);
+            setCheck('set-tax-z-en', localConfig.zTaxEnabled); setVal('set-tax-z', localConfig.zTaxRate);
+            setCheck('set-tax-pdf-en', localConfig.pdfTaxEnabled); setVal('set-tax-pdf', localConfig.pdfTaxRate);
+            setCheck('set-auto-drawer', localConfig.autoDrawer);
+        }
+
+        function formatMoney(amount) { 
+            const safeAmount = parseFloat(amount) || 0;
+            return new Intl.NumberFormat(localConfig.sysLang || 'en', { style: 'currency', currency: localConfig.currency || 'USD' }).format(safeAmount); 
+        }
+        function getCurrencySymbol() { return (0).toLocaleString(localConfig.sysLang || 'en', { style: 'currency', currency: localConfig.currency || 'USD', minimumFractionDigits: 0 }).replace(/\d/g, '').trim(); }
+
+        function applySettings() {
+            if(document.getElementById('sys-tax-label')) document.getElementById('sys-tax-label').innerText = localConfig.sysTaxRate;
+            if(document.getElementById('cf-tax-percent-label')) document.getElementById('cf-tax-percent-label').innerText = localConfig.invTaxRate;
+            const dict = i18n[localConfig.sysLang]?.ui || i18n['en'].ui;
+            document.querySelectorAll('[data-i18n]').forEach(el => { const key = el.getAttribute('data-i18n').split('.')[1]; if (dict[key]) el.innerHTML = dict[key]; });
+            document.querySelectorAll('[data-i18n-ph]').forEach(el => { const key = el.getAttribute('data-i18n-ph').split('.')[1]; if (dict[key]) el.placeholder = dict[key]; });
+        }
+
+        function saveAllSettings() {
+            const getVal = id => document.getElementById(id)?.value;
+            const getFloat = id => parseFloat(document.getElementById(id)?.value) || 0;
+            const getCheck = id => document.getElementById(id)?.checked || false;
+
+            localConfig = {
+                sysLang: getVal('set-lang-sys'), recLang: getVal('set-lang-rec'), invLang: getVal('set-lang-inv'), currency: getVal('set-curr'),
+                sysTaxRate: getFloat('set-tax-sys'),
+                recTaxEnabled: getCheck('set-tax-rec-en'), recTaxRate: getFloat('set-tax-rec'),
+                invTaxEnabled: getCheck('set-tax-inv-en'), invTaxRate: getFloat('set-tax-inv'),
+                zTaxEnabled: getCheck('set-tax-z-en'), zTaxRate: getFloat('set-tax-z'),
+                pdfTaxEnabled: getCheck('set-tax-pdf-en'), pdfTaxRate: getFloat('set-tax-pdf'),
+                autoDrawer: getCheck('set-auto-drawer')
+            };
+            localStorage.setItem('euro_pro_config', JSON.stringify(localConfig));
+            alert("✅ Settings successfully saved!"); location.reload(); 
+        }
+
+        function checkLogin() { 
+            const pin = document.getElementById('sys-pass')?.value;
+            if(pin === SYSTEM_PIN) { document.getElementById('login-screen').style.display = 'none'; sessionStorage.setItem('euro_logged', 'true'); updateScanner(); } 
+            else { alert("ACCESS DENIED"); if(document.getElementById('sys-pass')) document.getElementById('sys-pass').value = ''; } 
+        }
+        function logout() { sessionStorage.removeItem('euro_logged'); location.reload(); }
+
+        function showTab(tabId) {
+            document.querySelectorAll('main').forEach(m => m.classList.add('hidden')); 
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active', 'text-blue-500', 'text-emerald-400', 'text-purple-400', 'text-orange-400')); 
+            const targetMain = document.getElementById('tab-' + tabId);
+            if(targetMain) targetMain.classList.remove('hidden'); 
+            
+            const targetBtn = document.getElementById('btn-' + tabId);
+            if(targetBtn) { 
+                targetBtn.classList.add('active'); 
+                if(tabId === 'term-stock') targetBtn.classList.add('text-emerald-400'); 
+                if(tabId === 'create-factura' || tabId === 'factura-history') targetBtn.classList.add('text-purple-400'); 
+                if(tabId === 'barcodes') targetBtn.classList.add('text-orange-400'); 
+            }
+            if(tabId === 'history') renderHistory(); 
+            if(tabId === 'products') renderInventoryManagement(); 
+            if(tabId === 'factura-history') renderFacturaHistory(); 
+            if(tabId === 'pos') updateScanner();
+        }
+
+        // ==========================================
+        // 🔥 BARCODE GENERATOR SYSTEM (NATIVE PDF)
+        // ==========================================
+        
+        let bcDebounceTimer;
+        document.querySelectorAll('#tab-barcodes input, #tab-barcodes select').forEach(el => { 
+            el.addEventListener('input', () => {
+                clearTimeout(bcDebounceTimer);
+                bcDebounceTimer = setTimeout(bcGeneratePreview, 300);
+            }); 
+        });
+
+        function incrementAlphanumeric(str, amount) {
+            if (amount === 0) return str;
+            return str.replace(/(\d+)$/, match => (parseInt(match) + amount).toString().padStart(match.length, '0'));
+        }
+
+        function bcGeneratePreview() {
+            const name = document.getElementById('bc-pName')?.value || "";
+            const rawPrice = parseFloat(document.getElementById('bc-pPrice')?.value) || 0;
+            const formattedPrice = rawPrice > 0 ? formatMoney(rawPrice) : ""; 
+            
+            const startCode = document.getElementById('bc-pStartCode')?.value || "100001";
+            const type = document.getElementById('bc-pType')?.value || "incremental";
+            const format = document.getElementById('bc-pFormat')?.value || "CODE128";
+            
+            const quantity = parseInt(document.getElementById('bc-pQuantity')?.value) || 1;
+            const pageSize = document.getElementById('bc-pPageSize')?.value || "a4";
+            const cols = parseInt(document.getElementById('bc-pCols')?.value) || 4;
+            const rows = parseInt(document.getElementById('bc-pRows')?.value) || 11;
+            const widthMM = parseFloat(document.getElementById('bc-pWidth')?.value) || 48.5;
+            const heightMM = parseFloat(document.getElementById('bc-pHeight')?.value) || 25.4;
+            const showGuides = document.getElementById('bc-pGuides')?.checked;
+
+            const container = document.getElementById('preview-container');
+            if(!container) return;
+            container.innerHTML = ''; 
+
+            const labelsPerPage = cols * rows;
+            const totalPages = Math.ceil(quantity / labelsPerPage);
+            let currentGlobalIndex = 0; 
+
+            for (let page = 0; page < totalPages; page++) {
+                const sheet = document.createElement('div');
+                sheet.className = `page-sheet ${pageSize}`;
+
+                const grid = document.createElement('div');
+                grid.className = 'label-grid'; 
+
+                const labelsThisPage = Math.min(labelsPerPage, quantity - currentGlobalIndex);
+
+                for (let i = 0; i < labelsThisPage; i++) {
+                    const currentCode = type === 'incremental' ? incrementAlphanumeric(startCode, currentGlobalIndex) : startCode;
+
+                    const label = document.createElement('div');
+                    label.className = 'bc-label animated';
+                    label.style.width = `${widthMM}mm`;
+                    label.style.height = `${heightMM}mm`;
+                    label.style.flex = `0 0 ${widthMM}mm`; 
+                    if (!showGuides) label.style.border = 'none';
+
+                    const nameHtml = name ? `<div class="font-bold uppercase text-[7pt] text-center w-full truncate mb-1 px-1">${name}</div>` : '';
+                    const priceHtml = rawPrice > 0 ? `<div class="font-black text-[10pt] mt-1">${formattedPrice}</div>` : '';
+
+                    const canvas = document.createElement("canvas");
+                    let valid = true;
+                    try { JsBarcode(canvas, currentCode, { format: format, width: 1.5, height: 40, displayValue: true, fontSize: 11, margin: 2 }); } 
+                    catch (e) {
+                        try { JsBarcode(canvas, currentCode, { format: "CODE128", width: 1.5, height: 40, displayValue: true, fontSize: 11, margin: 2 }); } 
+                        catch(e2) { valid = false; }
+                    }
+
+                    let imgHtml = "";
+                    if(valid && canvas.width > 0) imgHtml = `<img src="${canvas.toDataURL('image/png')}" class="barcode-img">`;
+                    else imgHtml = `<span class="text-[6pt] text-red-500 font-bold">INVALID CODE</span>`;
+
+                    label.innerHTML = `${nameHtml}${imgHtml}${priceHtml}`;
+                    grid.appendChild(label);
+                    currentGlobalIndex++;
+                }
+                sheet.appendChild(grid); container.appendChild(sheet);
+            }
+        }
+
+        function bcGeneratePDF() {
+            if (!window.jspdf || !window.jspdf.jsPDF) return alert("PDF Engine failed to load. Check your internet connection.");
+
+            const labels = document.querySelectorAll('.bc-label');
+            if (labels.length === 0) return alert("Please generate preview first.");
+
+            const pageSize = document.getElementById('bc-pPageSize').value;
+            const widthMM = parseFloat(document.getElementById('bc-pWidth').value) || 48.5;
+            const heightMM = parseFloat(document.getElementById('bc-pHeight').value) || 25.4;
+            const cols = parseInt(document.getElementById('bc-pCols').value) || 4;
+            const rows = parseInt(document.getElementById('bc-pRows').value) || 11;
+            const name = document.getElementById('bc-pName').value.trim();
+            const rawPrice = parseFloat(document.getElementById('bc-pPrice').value) || 0;
+            const formattedPrice = rawPrice > 0 ? formatMoney(rawPrice) : "";
+            const showGuides = document.getElementById('bc-pGuides').checked;
+
+            try {
+                const { jsPDF } = window.jspdf;
+                const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: pageSize === 'letter' ? 'letter' : 'a4' });
+                const marginX = 10; const marginY = 10; let col = 0; let row = 0;
+
+                doc.setFont("helvetica", "bold");
+
+                labels.forEach((label) => {
+                    if (row >= rows) { doc.addPage(); col = 0; row = 0; }
+                    const x = marginX + (col * widthMM); const y = marginY + (row * heightMM);
+
+                    if (showGuides) { doc.setDrawColor(200, 200, 200); doc.setLineWidth(0.1); doc.rect(x, y, widthMM, heightMM); }
+                    if (name) { doc.setFontSize(7); doc.setTextColor(0, 0, 0); doc.text(name.substring(0, 30), x + (widthMM / 2), y + 4, { align: 'center', maxWidth: widthMM - 2 }); }
+
+                    const imgNode = label.querySelector('.barcode-img');
+                    if (imgNode && imgNode.src && imgNode.src.startsWith('data:image')) {
+                        const bcWidth = widthMM * 0.85; const bcHeight = heightMM * 0.45;
+                        const bcX = x + ((widthMM - bcWidth) / 2); const bcY = y + 5.5; 
+                        doc.addImage(imgNode.src, 'PNG', bcX, bcY, bcWidth, bcHeight);
+                    }
+
+                    if (formattedPrice) { doc.setFontSize(9); doc.text(formattedPrice, x + (widthMM / 2), y + heightMM - 2, { align: 'center' }); }
+                    col++; if (col >= cols) { col = 0; row++; }
+                });
+
+                doc.save(`Barcodes_${Date.now()}.pdf`);
+            } catch (error) { console.error("PDF Barcode Error:", error); alert("Error generating PDF. Please check the console."); }
+        }
+
+        function bcSaveToInventory() {
+            const name = document.getElementById('bc-pName')?.value.trim();
+            const price = parseFloat(document.getElementById('bc-pPrice')?.value) || 0;
+            const startCode = document.getElementById('bc-pStartCode')?.value;
+            const type = document.getElementById('bc-pType')?.value;
+            const quantity = parseInt(document.getElementById('bc-pQuantity')?.value) || 1;
+
+            if(!name || price <= 0 || !startCode) return alert("Please enter a valid Product Name, Price, and Barcode.");
+
+            let generatedBarcodes =[];
+            for (let i = 0; i < quantity; i++) generatedBarcodes.push(type === 'incremental' ? incrementAlphanumeric(startCode, i) : startCode);
+
+            inventory.push({ id: Date.now(), name: name.toUpperCase(), price: price, barcodes: generatedBarcodes, alertLevel: 2 });
+            localStorage.setItem('euro_pro_inv', JSON.stringify(inventory));
+            alert(`✅ Saved '${name.toUpperCase()}' with ${quantity} barcodes to Inventory!`);
+            showTab('products'); renderInventoryManagement();
+        }
+
+        // ==========================================
+        // POS SCANNER, CART & TERMINAL LOGIC
+        // ==========================================
+
+        function updateScanner() { 
+            const scanner = document.getElementById('scanner-input');
+            if (scanner && document.querySelectorAll('.fixed:not(.hidden)').length === 0) {
+                const activeTag = document.activeElement?.tagName?.toLowerCase();
+                if (activeTag !== 'input' && activeTag !== 'select' && activeTag !== 'textarea') scanner.focus(); 
+            } 
+        }
+        document.addEventListener('click', () => updateScanner());
+        setInterval(() => { const c = document.getElementById('clock'); if(c) c.innerText = new Date().toLocaleString(); }, 1000);
+
+        let barcodeBuffer = ''; let barcodeTimer = null;
+        document.addEventListener('keydown', (e) => {
+            const activeTag = document.activeElement?.tagName?.toLowerCase();
+            if (activeTag === 'input' && document.activeElement?.id !== 'scanner-input' && document.activeElement?.type !== 'checkbox') return;
+            if (activeTag === 'textarea') return;
+            
+            if (e.key === 'Enter') { 
+                if (barcodeBuffer.length > 2) processScannedBarcode(barcodeBuffer.trim().toUpperCase()); 
+                barcodeBuffer = ''; return; 
+            }
+            if(e.key.length === 1) { 
+                barcodeBuffer += e.key; clearTimeout(barcodeTimer); 
+                barcodeTimer = setTimeout(() => { barcodeBuffer = ''; }, 100); 
+            }
+        });
+
+        function processScannedBarcode(code) {
+            if(!code) return;
+            const product = inventory.find(p => p.barcodes && p.barcodes.includes(code));
+            if (product) { 
+                let existing = cart.find(c => c.product.id === product.id); 
+                if (existing) { existing.barcodesUsed.push(code); existing.quantity++; } 
+                else cart.push({ product: { ...product }, barcodesUsed:[code], quantity: 1 }); 
+                renderCart(); 
+            } else alert("PRODUCT NOT FOUND: " + code);
+            const inputField = document.getElementById('scanner-input'); if(inputField) inputField.value = '';
+        }
+        document.getElementById('scanner-input')?.addEventListener('keypress', (e) => { if (e.key === 'Enter') { processScannedBarcode(e.target.value); e.preventDefault(); } });
+
+        function saveCategory() { const name = document.getElementById('new-cat-name')?.value.trim().toUpperCase(); if(!name) return; categories.push({ id: Date.now(), name }); localStorage.setItem('euro_pro_cats', JSON.stringify(categories)); document.getElementById('new-cat-name').value = ''; renderCategoriesMgmt(); renderCategoryDropdown(); renderTerminalCategories(); }
+        function deleteCategory(id) { if(!confirm("Delete category?")) return; categories = categories.filter(c => c.id !== id); localStorage.setItem('euro_pro_cats', JSON.stringify(categories)); if(activeCategoryId === id) activeCategoryId = null; renderCategoriesMgmt(); renderCategoryDropdown(); renderTerminalCategories(); }
+        function renderCategoriesMgmt() { const list = document.getElementById('cat-mgmt-list'); if(list) list.innerHTML = categories.map(c => `<span class="bg-blue-100 text-blue-800 px-4 py-2 rounded-lg font-black text-xs flex items-center gap-2 shadow-sm border border-blue-200">${c.name} <i class="fa fa-times text-red-500 cursor-pointer hover:scale-125 transition-transform" onclick="deleteCategory(${c.id})"></i></span>`).join(''); }
+        function renderCategoryDropdown() { const sel = document.getElementById('term-prod-cat'); if(sel) sel.innerHTML = '<option value="">-- SELECT CATEGORY --</option>' + categories.map(c => `<option value="${c.id}">${c.name}</option>`).join(''); }
+        function saveTerminalProduct() {
+            const name = document.getElementById('term-prod-name')?.value.trim().toUpperCase(); const price = parseFloat(document.getElementById('term-prod-price')?.value); const catId = parseInt(document.getElementById('term-prod-cat')?.value);
+            if(!name || isNaN(price) || !catId) return alert("Complete all product data."); 
+            inventory.push({ id: Date.now(), name, price, barcodes:[], alertLevel: -1, catId }); localStorage.setItem('euro_pro_inv', JSON.stringify(inventory)); 
+            document.getElementById('term-prod-name').value = ''; document.getElementById('term-prod-price').value = ''; renderTerminalProducts(activeCategoryId || categories[0]?.id); renderInventoryManagement();
+        }
+        function renderTerminalCategories() { const container = document.getElementById('pos-categories'); if(!container) return; container.innerHTML = categories.map(c => `<button onclick="setActiveCategory(${c.id})" class="px-5 py-3 rounded-xl font-black text-sm whitespace-nowrap transition-all border-2 ${activeCategoryId === c.id ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}">${c.name}</button>`).join(''); if(!activeCategoryId && categories.length > 0) setActiveCategory(categories[0].id); }
+        function setActiveCategory(id) { activeCategoryId = id; renderTerminalCategories(); renderTerminalProducts(id); }
+        function renderTerminalProducts(catId) { const container = document.getElementById('pos-products'); if(!container) return; container.innerHTML = inventory.filter(p => p.catId === catId).map(p => `<button onclick="addToCartFromTerminal(${p.id})" class="bg-white border-2 border-slate-100 p-3 rounded-2xl flex flex-col items-center justify-center gap-2 hover:border-emerald-500 hover:shadow-lg transition-all active:scale-95 h-28 group relative overflow-hidden"><span class="font-black text-slate-700 text-center text-[11px] leading-tight group-hover:text-emerald-700 transition-colors z-10">${p.name}</span><span class="bg-emerald-50 text-emerald-600 border border-emerald-200 font-black px-3 py-1 rounded-lg text-xs z-10" dir="ltr">${formatMoney(p.price)}</span></button>`).join(''); }
+        function addToCartFromTerminal(id) { const product = inventory.find(p => p.id === id); if(product) { let existing = cart.find(c => c.product.id === id && c.barcodesUsed && c.barcodesUsed[0] === 'TÁCTIL'); if (existing) existing.quantity++; else cart.push({ product: { ...product }, barcodesUsed:['TÁCTIL'], quantity: 1 }); renderCart(); } }
+        
+        function appendNum(num) { const sc = document.getElementById('scanner-input'); if(sc){ sc.value += num; sc.focus(); } }
+        function clearInput() { const sc = document.getElementById('scanner-input'); if(sc){ sc.value = ''; sc.focus(); } }
+        function clearCart() { if(cart.length > 0 && confirm("Clear current transaction?")) { cart =[]; renderCart(); } }
+        
+        function multiplyQty() {
+            const sc = document.getElementById('scanner-input');
+            if(!sc) return;
+            const qty = parseInt(sc.value);
+            if (isNaN(qty) || qty <= 0) { alert("Enter a valid quantity first, then press QTY / MULT."); sc.value = ''; sc.focus(); return; }
+            if (cart.length === 0) { alert("Cart is empty. Scan an item first before multiplying."); sc.value = ''; sc.focus(); return; }
+            const lastItem = cart[cart.length - 1]; lastItem.quantity = qty; renderCart(); sc.value = ''; sc.focus();
+        }
+
+        function addManualPrice() { const val = document.getElementById('scanner-input')?.value.trim(); document.getElementById('manual-modal').classList.remove('hidden'); document.getElementById('manual-name').value = ''; document.getElementById('manual-price').value = (!isNaN(val) && val) ? val : ''; clearInput(); setTimeout(() => document.getElementById('manual-name').focus(), 100); }
+        function closeManualModal() { document.getElementById('manual-modal').classList.add('hidden'); updateScanner(); }
+        function confirmManualEntry() { 
+            const name = document.getElementById('manual-name')?.value.trim().toUpperCase() || 'MANUAL ENTRY'; const price = parseFloat(document.getElementById('manual-price')?.value) || 0; 
+            if(price <= 0) return alert("Invalid Price"); 
+            let existing = cart.find(c => c.product.name === name && c.product.price === price && c.barcodesUsed && c.barcodesUsed[0] === 'MANUAL'); 
+            if (existing) existing.quantity++; else cart.push({ product: { id: 'MANUAL_' + Date.now(), name, price, barcodes:[] }, barcodesUsed: ['MANUAL'], quantity: 1 }); 
+            renderCart(); closeManualModal(); clearInput(); 
+        }
+
+        const bulkInput = document.getElementById('bulk-barcode-input');
+        if (bulkInput) { 
+            bulkInput.addEventListener('keypress', (e) => { 
+                if (e.key === 'Enter') { 
+                    const code = bulkInput.value.trim().toUpperCase(); 
+                    if (code) { 
+                        if(inventory.some(p => p.barcodes && p.barcodes.includes(code))) alert("Barcode already assigned to ANOTHER product.");
+                        else { tempBarcodes.push(code); renderTemp(); }
+                    } 
+                    bulkInput.value = ''; 
+                } 
+            }); 
+        }
+        function renderTemp() { const el = document.getElementById('temp-barcode-list'); if(el) el.innerHTML = tempBarcodes.map((c, idx) => `<span class="bg-blue-600 text-white px-3 py-1 rounded-full text-xs font-mono flex items-center gap-2">${c} <i class="fa fa-times cursor-pointer" onclick="removeTempBarcode(${idx})"></i></span>`).join(''); }
+        function removeTempBarcode(idx) { tempBarcodes.splice(idx, 1); renderTemp(); }
+        
+        function saveFullProduct() { 
+            const name = document.getElementById('new-name')?.value; const price = parseFloat(document.getElementById('new-price')?.value); const alertLevel = parseInt(document.getElementById('new-alert')?.value) || 2; 
+            if (!name || isNaN(price) || tempBarcodes.length === 0) return alert("Missing details."); 
+            inventory.push({ id: Date.now(), name: name.toUpperCase(), price, barcodes:[...tempBarcodes], alertLevel }); localStorage.setItem('euro_pro_inv', JSON.stringify(inventory)); 
+            tempBarcodes =[]; document.getElementById('new-name').value = ''; document.getElementById('new-price').value = ''; renderTemp(); renderInventoryManagement(); showTab('products'); 
+        }
+
+        let currentEditProductId = null; let appendTempBarcodes =[];
+        function openAddBarcodeModal(id) { const product = inventory.find(p => p.id === id); if(!product || product.catId) return alert("Invalid product."); currentEditProductId = id; appendTempBarcodes =[]; document.getElementById('add-barcode-product-name').innerText = product.name; document.getElementById('add-barcode-modal').classList.remove('hidden'); renderAppendTemp(); setTimeout(() => document.getElementById('append-barcode-input')?.focus(), 100); }
+        function closeAddBarcodeModal() { document.getElementById('add-barcode-modal').classList.add('hidden'); currentEditProductId = null; }
+        
+        const appendInput = document.getElementById('append-barcode-input'); 
+        if(appendInput) { 
+            appendInput.addEventListener('keypress', (e) => { 
+                if(e.key === 'Enter') { 
+                    const code = appendInput.value.trim().toUpperCase(); 
+                    if(code) { 
+                        const ownerProd = inventory.find(p => p.barcodes && p.barcodes.includes(code));
+                        if(ownerProd && ownerProd.id !== currentEditProductId) alert("Barcode already assigned to a DIFFERENT product!");
+                        else { appendTempBarcodes.push(code); renderAppendTemp(); }
+                    } 
+                    appendInput.value = ''; 
+                } 
+            }); 
+        }
+        function renderAppendTemp() { const el = document.getElementById('append-barcode-list'); if(el) el.innerHTML = appendTempBarcodes.map((c, idx) => `<span class="bg-emerald-600 text-white px-3 py-1 rounded-full text-xs font-mono flex items-center gap-2">${c} <i class="fa fa-times cursor-pointer" onclick="removeAppendTempBarcode(${idx})"></i></span>`).join(''); }
+        function removeAppendTempBarcode(idx) { appendTempBarcodes.splice(idx, 1); renderAppendTemp(); }
+
+        function saveAddedBarcodes() { if(appendTempBarcodes.length === 0) return; const product = inventory.find(p => p.id === currentEditProductId); if(product) { product.barcodes.push(...appendTempBarcodes); localStorage.setItem('euro_pro_inv', JSON.stringify(inventory)); renderInventoryManagement(); closeAddBarcodeModal(); checkLowStock(); } }
+
+        function filterProducts(query) {
+            query = query.toLowerCase(); const list = document.getElementById('product-mgmt-list'); if(!list) return;
+            list.innerHTML = inventory.filter(p => p.name.toLowerCase().includes(query)).map(p => {
+                const isTerminal = p.catId !== undefined; const catName = isTerminal ? categories.find(c => c.id === p.catId)?.name || 'N/A' : 'Barcode'; const stockBadge = isTerminal ? `<span class="px-3 py-1 rounded-full bg-slate-100 text-slate-500 font-bold text-[10px]">TÁCTIL (INF)</span>` : `<span class="px-3 py-1 rounded-full ${p.barcodes.length <= p.alertLevel ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'} font-bold">${p.barcodes.length}</span>`;
+                return `<tr><td class="p-4 font-bold uppercase text-xs">${p.name}</td><td class="p-4 text-[10px] font-black text-slate-500 uppercase">${catName}</td><td class="p-4 font-mono" dir="ltr">${formatMoney(p.price)}</td><td class="p-4 text-center">${stockBadge}</td><td class="p-4 text-right flex justify-end gap-3">${!isTerminal ? `<button onclick="openAddBarcodeModal(${p.id})" class="text-blue-500 hover:scale-125 transition-transform"><i class="fa fa-plus-circle text-xl"></i></button>` : ''}<button onclick="deleteProduct(${p.id})" class="text-red-500 hover:scale-125 transition-transform"><i class="fa fa-trash text-xl"></i></button></td></tr>`;
+            }).join('');
+        }
+
+        function renderCart() {
+            let total = 0; const list = document.getElementById('cart-list'); if(!list) return;
+            list.innerHTML = cart.map((item, idx) => {
+                const qty = parseInt(item.quantity) || 1; const price = parseFloat(item.product.price) || 0;
+                const itemTotal = price * qty; total += itemTotal; 
+                const serials = Array.from(new Set((item.barcodesUsed ||[]).filter(b => b !== 'MANUAL' && b !== 'TÁCTIL'))).join(', ');
+                return `<div class="bg-slate-50 border rounded-xl p-3 flex justify-between items-center group shadow-sm mb-2"><div><p class="font-black text-xs uppercase text-slate-800">${qty > 1 ? `<span class="bg-blue-100 text-blue-700 px-1 rounded mx-1">x${qty}</span>` : ''}${item.product.name}</p>${serials ? `<p class="text-[9px] font-mono text-blue-600 mt-1 bg-blue-50 inline-block px-1 rounded">SN: ${serials}</p>` : ''}</div><div class="flex items-center gap-4"><span class="font-bold text-sm text-slate-700" dir="ltr">${formatMoney(itemTotal)}</span><button onclick="cart.splice(${idx},1); renderCart();" class="text-red-400 opacity-0 group-hover:opacity-100 transition-opacity bg-white border border-red-200 rounded p-1"><i class="fa fa-trash"></i></button></div></div>`;
+            }).join(''); 
+            
+            document.getElementById('grand-total').innerText = formatMoney(total).replace(getCurrencySymbol(), '').trim(); 
+            const base = total / (1 + (localConfig.sysTaxRate / 100));
+            document.getElementById('iva-preview').innerText = formatMoney(total - base);
+        }
+
+        function openPaymentModal() {
+            if (cart.length === 0) return alert("Ticket Empty");
+            document.getElementById('payment-modal').classList.remove('hidden');
+        }
+        function closePaymentModal() { document.getElementById('payment-modal').classList.add('hidden'); updateScanner(); }
+        
+        function confirmTerminalPayment(method) {
+            closePaymentModal();
+            processPayment(false, method, 'THERMAL');
+        }
+
+        function openFacturaModal() { 
+            if (cart.length === 0) return alert("Ticket Empty");['cust-inv-num', 'cust-l1', 'cust-l2', 'cust-l3', 'cust-l4', 'cust-l5', 'cust-l6'].forEach(id => { const el=document.getElementById(id); if(el) el.value=''; });
+            document.getElementById('cust-payment-method').value = 'CASH';
+            document.getElementById('factura-modal').classList.remove('hidden'); 
+        }
+        function closeFacturaModal() { document.getElementById('factura-modal').classList.add('hidden'); updateScanner(); }
+
+        function processFacturaPayment(printFormat) {
+            const method = document.getElementById('cust-payment-method')?.value || 'CASH';
+            processPayment(true, method, printFormat);
+        }
+
+        // ==========================================
+        // PAYMENT & NATIVE PRINTER LOGIC
+        // ==========================================
+        async function processPayment(isFactura, paymentMethod, printFormat) {
+            if (cart.length === 0) return; 
+            
+            const total = cart.reduce((a, b) => a + ((parseFloat(b.product.price) || 0) * (parseInt(b.quantity) || 1)), 0); 
+            const date = new Date().toLocaleString(); 
+            
+            const customInvNum = isFactura ? document.getElementById('cust-inv-num')?.value.trim() : null;
+            const invNum = isFactura ? (customInvNum || "FS-" + Date.now().toString().slice(-6)) : ("TKT-" + Date.now().toString().slice(-6));
+            
+            let customerLines = isFactura ?[1,2,3,4,5,6].map(i => document.getElementById('cust-l'+i)?.value.trim()) :[];
+            let footerNote = isFactura ? document.getElementById('cust-footer-note')?.value.trim() : "";
+            
+            cart.forEach(item => { 
+                const p = inventory.find(inv => inv.id === item.product.id); 
+                if (p && p.barcodes) {
+                    let timesToDeduct = item.quantity || 1;
+                    let fallbackCode = item.barcodesUsed[0]; 
+                    for (let i = 0; i < timesToDeduct; i++) {
+                        let code = item.barcodesUsed[i] || fallbackCode;
+                        if (code && code !== 'MANUAL' && code !== 'TÁCTIL') {
+                            const idx = p.barcodes.indexOf(code);
+                            if(idx > -1) p.barcodes.splice(idx, 1);
+                        }
+                    }
+                } 
+            });
+
+            const historyItems = JSON.parse(JSON.stringify(cart)); 
+            history.unshift({ id: Date.now(), date, items: historyItems, total, customer: { nombre: customerLines[0] || "CUSTOMER", lines: customerLines }, isFactura, invNum, taxApplied: localConfig.sysTaxRate, paymentMethod }); 
+            
+            if(isFactura) {
+                const taxRate = localConfig.invTaxEnabled ? localConfig.invTaxRate : 0;
+                const base = total / (1 + (taxRate / 100)); const iva = total - base;
+                const fData = {
+                    id: Date.now() + Math.random(), date, invNum,
+                    issuerLines:["Euro  Mobile", "Carrer cardenal casaña, 5", "08002 Barcelona", "NIF: 60911643F", "", ""], customerLines, footerNote,
+                    items: historyItems.map(item => ({ id: item.product.id, name: item.product.name, desc: item.product.name + " " + (Array.from(new Set(item.barcodesUsed||[])).filter(b=>b!=='MANUAL'&&b!=='TÁCTIL').join(', ')), qty: item.quantity || 1, price: item.product.price })),
+                    total, base, iva, taxApplied: localConfig.invTaxEnabled, taxRate, paymentMethod
+                };
+                customFacturas.unshift(fData); localStorage.setItem('euro_pro_custom_facturas', JSON.stringify(customFacturas)); renderFacturaHistory();
+                
+                if (printFormat === 'A4') {
+                    generateCustomFacturaPDF(fData); 
+                } else {
+                    if (NativeHardware.printerDevice) {
+                        await printFacturaThermalNative(fData);
+                    } else {
+                        generateThermalFacturaHTML(fData);
+                        setTimeout(() => window.print(), 500);
+                    }
+                }
+            } else {
+                if (NativeHardware.printerDevice) {
+                    await printTicketNative(invNum, date, historyItems, total, paymentMethod); 
+                } else { 
+                    generateThermalReceipt(invNum, date, historyItems, total, paymentMethod); 
+                    setTimeout(() => window.print(), 500); 
+                } 
+            }
+
+            // AUTO-DRAWER LOGIC (Only if setting is ON and Payment is CASH)
+            if (paymentMethod === 'CASH' && localConfig.autoDrawer) {
+                await openCashDrawer(); 
+            }
+
+            localStorage.setItem('euro_pro_inv', JSON.stringify(inventory)); localStorage.setItem('euro_pro_hist', JSON.stringify(history));
+            cart =[]; renderCart(); closeFacturaModal(); renderHistory(); checkLowStock(); updateScanner();
+        }
+
+        async function openCashDrawer() {
+            if(NativeHardware.printerDevice) {
+                await NativeHardware.sendRawCommand(NativeHardware.CMD.DRAWER_KICK);
+                await NativeHardware.sendRawCommand(NativeHardware.CMD.DRAWER_KICK_ALT);
+            } else {
+                const printWin = document.getElementById('print-window');
+                const oldHtml = printWin.innerHTML; 
+                printWin.innerHTML = "<div style='font-size:1px;'>.</div>"; 
+                window.print(); 
+                printWin.innerHTML = oldHtml; 
+            }
+        }
+
+        async function printTicketNative(invNum, date, items, total, paymentMethod) {
+            const lang = localConfig.recLang; const dict = i18n[lang]?.rec || i18n['en'].rec; 
+            const sym = getCurrencySymbol().replace('€', 'EUR'); 
+            const { INIT, ALIGN_CENTER, ALIGN_LEFT, BOLD_ON, BOLD_OFF, CUT } = NativeHardware.CMD;
+            const cleanText = str => str.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+            
+            const LINE_WIDTH = 48; 
+            const separator = "-".repeat(LINE_WIDTH) + "\n";
+            
+            let textData = INIT + ALIGN_CENTER + BOLD_ON + "Euro Mobile\n" + BOLD_OFF + "carrer cardenal casaña, 5 08002\n" + separator;
+            textData += ALIGN_LEFT + dict.ticket + ": " + invNum + "\n" + dict.date + ": " + date + "\n" + separator;
+            
+            items.forEach(i => {
+                const qty = parseInt(i.quantity) || 1; 
+                const name = cleanText(i.product.name).substring(0, 30); 
+                const lineTotal = ((parseFloat(i.product.price)||0) * qty).toFixed(2);
+                let lineStr = (qty > 1 ? qty + "x " : "") + name; 
+                let priceStr = lineTotal + " " + sym;
+                let spaces = LINE_WIDTH - lineStr.length - priceStr.length; 
+                if (spaces < 1) spaces = 1;
+                textData += lineStr + " ".repeat(spaces) + priceStr + "\n";
+            });
+            textData += separator + ALIGN_CENTER + BOLD_ON + dict.total + ": " + total.toFixed(2) + " " + sym + "\n" + BOLD_OFF;
+            
+            if (localConfig.recTaxEnabled) { 
+                const base = total / (1 + (localConfig.recTaxRate/100)); 
+                textData += ALIGN_LEFT + dict.taxInc + ` (${localConfig.recTaxRate}%): ` + (total - base).toFixed(2) + " " + sym + "\n"; 
+            }
+            textData += "\nPAYMENT: " + paymentMethod + "\n\n";
+            textData += ALIGN_CENTER + dict.thanks + "\n" + dict.noReturns + "\n\n\n\n\n" + CUT;
+            
+            await NativeHardware.sendRawCommand(new TextEncoder().encode(textData));
+        }
+
+        async function printFacturaThermalNative(f) {
+            const sym = getCurrencySymbol().replace('€', 'EUR'); 
+            const { INIT, ALIGN_CENTER, ALIGN_LEFT, BOLD_ON, BOLD_OFF, TEXT_DOUBLE, TEXT_NORMAL, CUT } = NativeHardware.CMD;
+            const cleanText = str => str ? str.normalize("NFD").replace(/[\u0300-\u036f]/g, "") : "";
+            const LINE_WIDTH = 48; 
+            const separator = "=".repeat(LINE_WIDTH) + "\n";
+            const thinSeparator = "-".repeat(LINE_WIDTH) + "\n";
+
+            let textData = INIT + ALIGN_CENTER;
+            // HUGE LOGO / TEXT
+            textData += TEXT_DOUBLE + "F A\n" + TEXT_NORMAL;
+            textData += "\n" + BOLD_ON + "FACTURA SIMPLIFICADA\n" + BOLD_OFF;
+            
+            // ISSUER
+            const validIssuerLines = f.issuerLines.filter(l => l && l.trim() !== '');
+            if(validIssuerLines.length > 0){
+                validIssuerLines.forEach(line => textData += cleanText(line) + "\n");
+                textData += separator;
+            } else {
+                textData += thinSeparator;
+            }
+            
+            textData += ALIGN_LEFT + BOLD_ON + "FACTURA NUMBER\n" + BOLD_OFF;
+            textData += "No: " + f.invNum + "\nFECHA: " + f.date.split(',')[0] + "\nHORA: " + (f.date.split(',')[1] ? f.date.split(',')[1].trim() : "") + "\n";
+            
+            // CUSTOMER
+            const validCustLines = f.customerLines.filter(l => l && l.trim() !== '');
+            if(validCustLines.length > 0) {
+                textData += thinSeparator + BOLD_ON + "CUSTOMER DETAILS\n" + BOLD_OFF;
+                validCustLines.forEach(line => textData += cleanText(line) + "\n");
+            }
+
+            textData += thinSeparator + BOLD_ON + "DETALLE DE CONCEPTOS\n" + BOLD_OFF;
+            textData += "Cant  Concepto                        Importe\n";
+            
+            (f.items ||[]).forEach(item => {
+                let qty = (item.qty || 1).toString().padEnd(5, ' ');
+                let name = cleanText(item.name || item.desc || "Item").substring(0, 30);
+                let price = ((item.qty || 1) * (parseFloat(item.price) || 0)).toFixed(2);
+                let priceStr = sym + " " + price;
+                let spaces = LINE_WIDTH - qty.length - name.length - priceStr.length;
+                if(spaces < 1) spaces = 1;
+                textData += qty + name + " ".repeat(spaces) + priceStr + "\n";
+            });
+
+            textData += separator + BOLD_ON + "TOTALS:\n" + BOLD_OFF;
+            let baseStr = sym + " " + (parseFloat(f.base)||0).toFixed(2);
+            let taxStr = sym + " " + (parseFloat(f.iva)||0).toFixed(2);
+            
+            textData += "BASE IMPONIBLE:" + " ".repeat(LINE_WIDTH - 15 - baseStr.length) + baseStr + "\n";
+            textData += "IVA (" + f.taxRate + "%):" + " ".repeat(LINE_WIDTH - 10 - taxStr.length) + taxStr + "\n";
+            
+            textData += "\n" + BOLD_ON + TEXT_DOUBLE + "TOTAL: " + sym + " " + (parseFloat(f.total)||0).toFixed(2) + TEXT_NORMAL + BOLD_OFF + "\n";
+            textData += "PAGADO: " + f.paymentMethod + "\n";
+            
+            textData += "\n" + ALIGN_CENTER + "GRACIAS POR SU CONFIANZA\n";
+            if(f.footerNote) textData += cleanText(f.footerNote) + "\n";
+            textData += "\n\n\n\n\n" + CUT;
+
+            await NativeHardware.sendRawCommand(new TextEncoder().encode(textData));
+        }
+
+        function generateThermalReceipt(invNum, date, items, total, paymentMethod) {
+            const lang = localConfig.recLang; const dict = i18n[lang]?.rec || i18n['en'].rec; const dir = (['ar', 'ur'].includes(lang)) ? 'rtl' : 'ltr';
+            let html = `<div style="width: 100%; font-size: 13px; line-height: 1.3; font-family: monospace;" dir="${dir}"><div style="text-align: center; margin-bottom: 10px;"><h2 style="margin: 0; font-size: 20px; font-weight: 900;">Euro Mobile</h2><p style="margin: 2px 0;">Carrer cardenal casaña, 5</p><p style="margin: 2px 0;">08002 Barcelona</p></div><div style="margin-bottom: 10px; border-bottom: 1px dashed #000; padding-bottom: 5px;"><p style="margin: 2px 0; font-weight: bold;">${dict.ticket}: ${invNum}</p><p style="margin: 2px 0;">${dict.date}: ${date}</p></div><table style="width: 100%; margin-bottom: 10px; border-collapse: collapse;"><thead><tr style="border-bottom: 1px solid #000;"><th style="text-align: left;">${dict.item}</th><th style="text-align: right;">${dict.total}</th></tr></thead><tbody>${items.map(i => `<tr><td style="padding: 4px 0;">${i.quantity > 1 ? `x${i.quantity} ` : ''}${i.product.name}</td><td style="text-align: right; font-weight:bold;" dir="ltr">${formatMoney((parseFloat(i.product.price)||0) * (parseInt(i.quantity)||1))}</td></tr>`).join('')}</tbody></table><div style="border-top: 1px dashed #000; padding-top: 5px; margin-bottom: 10px;"><div style="display: flex; justify-content: space-between; font-size: 18px; font-weight: 900;"><span>${dict.total}</span><span dir="ltr">${formatMoney(total)}</span></div>`;
+            if(localConfig.recTaxEnabled) { const base = total / (1 + (localConfig.recTaxRate/100)); html += `<div style="display: flex; justify-content: space-between; font-size: 11px; margin-top: 5px;"><span>${dict.taxInc} (${localConfig.recTaxRate}%)</span><span dir="ltr">${formatMoney(total - base)}</span></div>`; }
+            html += `<p style="font-size:11px; margin-top:5px;">PAYMENT: ${paymentMethod}</p>`;
+            html += `</div><div style="text-align: center; font-size: 11px; margin-top: 20px;"><p style="font-weight: bold;">${dict.thanks}</p><p>${dict.noReturns}</p></div></div>`;
+            document.getElementById('print-window').innerHTML = html;
+        }
+
+        function generateThermalFacturaHTML(f) {
+            let issuerHtml = f.issuerLines.filter(l=>l && l.trim()).map(l=> `<p style="margin:0;">${l}</p>`).join('');
+            let custHtml = f.customerLines.filter(l=>l && l.trim()).map(l=> `<p style="margin:0;">${l}</p>`).join('');
+            let itemsHtml = (f.items||[]).map(i => `<tr><td style="padding:2px 0;">${i.qty}</td><td>${(i.name||i.desc||'').substring(0,30)}</td><td style="text-align:right;">${formatMoney(i.qty * i.price)}</td></tr>`).join('');
+            
+            let html = `
+            <div style="width: 100%; font-size: 12px; font-family: 'Courier New', Courier, monospace; line-height: 1.2;">
+                <div style="text-align: center; margin-bottom: 10px;">
+                    <h1 style="margin: 0; font-size: 36px; letter-spacing: -2px; font-weight: 300;">F<span style="font-weight:900;">A</span></h1>
+                    <h2 style="margin: 5px 0; font-size: 14px; font-weight: bold;">FACTURA SIMPLIFICADA</h2>
+                    ${issuerHtml}
+                </div>
+                <div style="border-top: 2px double #000; border-bottom: 1px dashed #000; padding: 5px 0; margin-bottom: 5px;">
+                    <p style="margin:0; font-weight:bold;">FACTURA NUMBER</p>
+                    <p style="margin:0;">No: ${f.invNum}</p>
+                    <p style="margin:0;">FECHA: ${f.date.split(',')[0]}</p>
+                    <p style="margin:0;">HORA: ${f.date.split(',')[1]}</p>
+                </div>`;
+
+            if (custHtml) {
+                html += `<div style="border-bottom: 1px dashed #000; padding-bottom: 5px; margin-bottom: 5px;">
+                    <p style="margin:0; font-weight:bold;">CUSTOMER DETAILS</p>
+                    ${custHtml}
+                </div>`;
+            }
+
+            html += `<div style="border-bottom: 2px double #000; padding-bottom: 5px; margin-bottom: 5px;">
+                    <p style="margin:0; font-weight:bold;">DETALLE DE CONCEPTOS</p>
+                    <table style="width:100%; border-collapse: collapse; font-size: 11px;">
+                        <thead><tr><th style="text-align:left;">Cant</th><th style="text-align:left;">Concepto</th><th style="text-align:right;">Importe</th></tr></thead>
+                        <tbody>${itemsHtml}</tbody>
+                    </table>
+                </div>
+                <div>
+                    <p style="margin:0; font-weight:bold;">TOTALS:</p>
+                    <div style="display:flex; justify-content:space-between;"><p style="margin:0;">BASE IMPONIBLE:</p><p style="margin:0;">${formatMoney(f.base)}</p></div>
+                    <div style="display:flex; justify-content:space-between;"><p style="margin:0;">IVA (${f.taxRate}%):</p><p style="margin:0;">${formatMoney(f.iva)}</p></div>
+                    <h2 style="margin: 10px 0; font-size: 18px; font-weight: bold;">TOTAL FACTURA: ${formatMoney(f.total)}</h2>
+                    <p style="margin:0;">PAGADO: ${f.paymentMethod}</p>
+                </div>
+                <div style="text-align: center; margin-top: 20px;">
+                    <p style="margin:0;">GRACIAS POR SU CONFIANZA</p>
+                    <p style="margin:0;">${f.footerNote || ''}</p>
+                </div>
+            </div>`;
+            document.getElementById('print-window').innerHTML = html;
+        }
+
+        // ==========================================
+        // HISTORY & REPORTS
+        // ==========================================
+        
+        function isToday(timestamp) { const d = new Date(timestamp), n = new Date(); return d.getDate() === n.getDate() && d.getMonth() === n.getMonth() && d.getFullYear() === n.getFullYear(); }
+
+        function exportHistoryPDF(period) {
+            if (history.length === 0) return alert("Empty Log.");
+            if (!window.jspdf || !window.jspdf.jsPDF) return alert("PDF Engine failed to load. Check internet.");
+            try {
+                const { jsPDF } = window.jspdf; const doc = new jsPDF(); const now = new Date();
+                let filtered = period === 'day' ? history.filter(h => isToday(h.id)) : history.filter(h => new Date(h.id).getMonth() === now.getMonth() && new Date(h.id).getFullYear() === now.getFullYear());
+                if (filtered.length === 0) return alert("No sales for this period.");
+                doc.setFontSize(18); doc.text("Euro Mobile POS - REPORT", 14, 20); doc.setFontSize(11); doc.text(period === 'day' ? "DAILY SALES REPORT" : "MONTHLY SALES REPORT", 14, 30);
+                doc.autoTable({ startY: 40, head: [['Date', 'Units', 'Type', 'Total']], body: filtered.map(h =>[new Date(h.id).toLocaleString(), (h.items || []).reduce((sum, i) => sum + (parseInt(i.quantity) || 1), 0).toString(), h.isFactura ? 'Invoice' : 'Ticket', formatMoney(h.total || 0)]), theme: 'striped', headStyles: { fillColor:[37, 99, 235] } });
+                let totalMoney = filtered.reduce((a, b) => a + (parseFloat(b.total) || 0), 0); let finalY = doc.lastAutoTable.finalY + 15; doc.setFont("helvetica", "bold"); doc.setFontSize(12);
+                if(localConfig.pdfTaxEnabled) { let totalBase = totalMoney / (1 + (localConfig.pdfTaxRate / 100)); let totalIVA = totalMoney - totalBase; doc.text(`TAX BASE: ${formatMoney(totalBase)}`, 14, finalY); doc.text(`TAX (${localConfig.pdfTaxRate}%): ${formatMoney(totalIVA)}`, 14, finalY + 8); finalY += 16; }
+                doc.setFontSize(14); doc.setTextColor(37, 99, 235); doc.text(`TOTAL REVENUE: ${formatMoney(totalMoney)}`, 14, finalY); doc.save(`Sales_${period}_${Date.now()}.pdf`);
+            } catch (error) { console.error("PDF Export Error:", error); alert("Error generating PDF."); }
+        }
+
+        async function generateZReport() {
+            const filtered = history.filter(h => isToday(h.id)); if (filtered.length === 0) return alert("No transactions today.");
+            const totalMoney = filtered.reduce((a, b) => a + (parseFloat(b.total) || 0), 0); 
+            let totalBase = totalMoney; let totalIVA = 0; if (localConfig.zTaxEnabled) { totalBase = totalMoney / (1 + (localConfig.zTaxRate / 100)); totalIVA = totalMoney - totalBase; }
+            const lang = localConfig.recLang; const dir = (['ar', 'ur'].includes(lang)) ? 'rtl' : 'ltr';
+            
+            if (NativeHardware.printerDevice) {
+                try {
+                    const sym = getCurrencySymbol().replace('€', 'EUR'); 
+                    const { INIT, ALIGN_CENTER, ALIGN_LEFT, BOLD_ON, BOLD_OFF, CUT } = NativeHardware.CMD;
+                    const LINE_WIDTH = 48; // Iggual 80mm
+                    const separator = "-".repeat(LINE_WIDTH) + "\n";
+                    
+                    let textData = INIT + ALIGN_CENTER + BOLD_ON + "Z-REPORT\n" + BOLD_OFF + "Euro Mobile\nDate: " + new Date().toLocaleString() + "\n" + separator + ALIGN_LEFT; 
+                    textData += "Transactions: " + filtered.length + "\n"; 
+                    
+                    if(localConfig.zTaxEnabled) { 
+                        textData += "Tax Base:     " + totalBase.toFixed(2) + " " + sym + "\nTax (" + localConfig.zTaxRate + "%):    " + totalIVA.toFixed(2) + " " + sym + "\n"; 
+                    } 
+                    
+                    textData += separator; 
+                    textData += ALIGN_CENTER + BOLD_ON + "TOTAL: " + totalMoney.toFixed(2) + " " + sym + "\n" + BOLD_OFF + "\n*** END OF REPORT ***\n\n\n\n\n" + CUT;
+                    
+                    let success = await NativeHardware.sendRawCommand(new TextEncoder().encode(textData)); 
+                    if(!success) throw new Error("Connection failed");
+                } catch(e) { fallbackZReport(filtered, totalMoney, totalBase, totalIVA, dir); }
+            } else { fallbackZReport(filtered, totalMoney, totalBase, totalIVA, dir); }
+        }
+        
+        function fallbackZReport(filtered, totalMoney, totalBase, totalIVA, dir) {
+            let html = `<div style="width: 100%; font-size: 13px; font-family: monospace; text-align: center;" dir="${dir}"><h2>Z-REPORT</h2><p>${new Date().toLocaleString()}</p><hr><p>Transactions: ${filtered.length}</p>`; 
+            if(localConfig.zTaxEnabled) { html += `<p>Tax Base: <span dir="ltr">${formatMoney(totalBase)}</span></p><p>Tax (${localConfig.zTaxRate}%): <span dir="ltr">${formatMoney(totalIVA)}</span></p>`; }
+            html += `<hr><h3>TOTAL: <span dir="ltr">${formatMoney(totalMoney)}</span></h3><p>*** END ***</p></div>`; 
+            document.getElementById('print-window').innerHTML = html; setTimeout(() => window.print(), 500); 
+        }
+
+        function purgeHistory(type) { if(!confirm("Are you sure?")) return; history = type === 'day' ? history.filter(h => !isToday(h.id)) :[]; localStorage.setItem('euro_pro_hist', JSON.stringify(history)); renderHistory(); }
+        function renderInventoryManagement() { filterProducts(""); }
+        function renderHistory() {
+            let total = 0, units = 0; const list = document.getElementById('history-list'); if(!list) return;
+            list.innerHTML = history.map(h => {
+                total += parseFloat(h.total) || 0; units += (h.items ||[]).reduce((acc, item) => acc + (parseInt(item.quantity) || 1), 0);
+                return `<div class="bg-white p-4 rounded-xl shadow-sm border flex justify-between items-center hover:shadow-md transition-shadow"><div><span class="text-[10px] font-black ${h.isFactura ? 'text-blue-600' : 'text-slate-500'} uppercase bg-slate-100 px-2 py-1 rounded">${h.isFactura ? 'Factura' : 'Ticket'} - ${h.invNum || 'N/A'}</span><p class="font-bold text-sm mt-1">${h.date} | ${h.paymentMethod || 'CASH'}</p></div><div class="text-right"><p class="text-xl font-black" dir="ltr">${formatMoney(h.total)}</p><button onclick="deleteHistoryItem(${h.id})" class="text-[10px] text-red-400 font-bold hover:text-red-600"><i class="fa fa-trash"></i> DELETE</button></div></div>`;
+            }).join(''); 
+            if(document.getElementById('stat-total-money')) document.getElementById('stat-total-money').innerText = formatMoney(total); 
+            if(document.getElementById('stat-units')) document.getElementById('stat-units').innerText = units; 
+            if(document.getElementById('stat-trans')) document.getElementById('stat-trans').innerText = history.length;
+        }
+        function deleteHistoryItem(id) { if(confirm("Delete?")) { history = history.filter(h => h.id !== id); localStorage.setItem('euro_pro_hist', JSON.stringify(history)); renderHistory(); } }
+        function checkLowStock() { const low = inventory.filter(p => p.barcodes && p.barcodes.length <= p.alertLevel && p.alertLevel !== -1); const bar = document.getElementById('notification-bar'); if(low.length > 0 && bar) { bar.classList.remove('hidden'); document.getElementById('notif-text').innerHTML = `<i class="fa fa-triangle-exclamation mr-2"></i>ALERT: ${low.length} LOW STOCK PRODUCTS`; } else if(bar) bar.classList.add('hidden'); }
+        function deleteProduct(id) { if(confirm("Delete product?")) { inventory = inventory.filter(p => p.id !== id); localStorage.setItem('euro_pro_inv', JSON.stringify(inventory)); renderInventoryManagement(); renderTerminalProducts(activeCategoryId); } }
+
+        // ==========================================
+        // CUSTOM FACTURA CREATION (MANUAL OVERRIDE)
+        // ==========================================
+        
+        function addCustomItem() {
+            const desc = document.getElementById('cf-item-desc')?.value.trim();
+            const qty = parseInt(document.getElementById('cf-item-qty')?.value) || 1;
+            const price = parseFloat(document.getElementById('cf-item-price')?.value) || 0;
+            if(!desc || price <= 0) return alert("Please enter valid item details.");
+            currentCustomFacturaItems.push({ id: Date.now(), desc, qty, price });
+            document.getElementById('cf-item-desc').value = ''; document.getElementById('cf-item-qty').value = '1'; document.getElementById('cf-item-price').value = '';
+            renderCustomFacturaItems();
+        }
+
+        function removeCustomItem(id) { currentCustomFacturaItems = currentCustomFacturaItems.filter(item => item.id !== id); renderCustomFacturaItems(); }
+
+        function renderCustomFacturaItems() {
+            let total = 0; const list = document.getElementById('cf-items-list'); if(!list) return;
+            list.innerHTML = currentCustomFacturaItems.map(item => {
+                const itemTotal = (parseInt(item.qty)||1) * (parseFloat(item.price)||0); total += itemTotal;
+                return `<div class="bg-white border rounded-lg p-3 flex justify-between items-center shadow-sm"><div><span class="font-bold uppercase text-xs">${item.desc}</span><span class="text-[10px] text-gray-500 ml-2">Qty: ${item.qty} | Unit: ${formatMoney(item.price)}</span></div><div class="flex items-center gap-4"><span class="font-black text-purple-600" dir="ltr">${formatMoney(itemTotal)}</span><button onclick="removeCustomItem(${item.id})" class="text-red-400 hover:text-red-600"><i class="fa fa-times"></i></button></div></div>`;
+            }).join('');
+            const taxRate = localConfig.invTaxEnabled ? localConfig.invTaxRate : 0;
+            const base = total / (1 + (taxRate / 100)); const iva = total - base;
+            document.getElementById('cf-base-preview').innerText = formatMoney(base); document.getElementById('cf-iva-preview').innerText = formatMoney(iva); document.getElementById('cf-total-preview').innerText = formatMoney(total);
+        }
+
+        async function saveAndGenerateCustomFactura(printFormat) {
+            const invNum = document.getElementById('cf-iss-inv')?.value.trim() || `FAC-${Date.now().toString().slice(-6)}`;
+            if(currentCustomFacturaItems.length === 0) return alert("Please add at least one item.");
+            const total = currentCustomFacturaItems.reduce((acc, item) => acc + ((parseInt(item.qty)||1) * (parseFloat(item.price)||0)), 0);
+            const taxRate = localConfig.invTaxEnabled ? localConfig.invTaxRate : 0;
+            const base = total / (1 + (taxRate / 100)); const iva = total - base;
+            const issuerLines =[1,2,3,4,5,6].map(i => document.getElementById('cf-iss-'+i)?.value.trim());
+            const customerLines =[1,2,3,4,5,6].map(i => document.getElementById('cf-cus-'+i)?.value.trim());
+            const footerNote = document.getElementById('cf-footer-note')?.value.trim();
+            const paymentMethod = document.getElementById('cf-payment-method')?.value || "CASH";
+
+            const facturaData = { id: Date.now(), date: new Date().toLocaleString(), invNum, issuerLines, customerLines, footerNote, items:[...currentCustomFacturaItems], total, base, iva, taxApplied: localConfig.invTaxEnabled, taxRate, paymentMethod };
+            customFacturas.unshift(facturaData); localStorage.setItem('euro_pro_custom_facturas', JSON.stringify(customFacturas));
+            
+            if (printFormat === 'A4') {
+                generateCustomFacturaPDF(facturaData); 
+            } else {
+                if (NativeHardware.printerDevice) {
+                    await printFacturaThermalNative(facturaData);
+                } else {
+                    generateThermalFacturaHTML(facturaData);
+                    setTimeout(() => window.print(), 500);
+                }
+            }
+
+            currentCustomFacturaItems =[]; renderCustomFacturaItems(); renderFacturaHistory();
+        }
+
+        function generateCustomFacturaPDF(f) {
+            if (!window.jspdf || !window.jspdf.jsPDF) return alert("PDF Engine failed to load. Check internet.");
+            const lang = localConfig.invLang || 'en'; const dict = i18n[lang]?.inv || i18n['en'].inv; const safeDict = (['zh','ja','ko','ar','hi','ur'].includes(lang)) ? i18n['en'].inv : dict;
+            try {
+                const { jsPDF } = window.jspdf; const doc = new jsPDF(); 
+                const primaryColor =[37, 57, 235]; const darkColor =[30, 41, 59]; const lightText =[100, 116, 139]; const bgGray =[248, 250, 252];
+
+                doc.setFillColor(...primaryColor); doc.rect(0, 0, 210, 8, 'F');
+                doc.setFont("helvetica", "bold"); doc.setFontSize(26); doc.setTextColor(...darkColor); doc.text(safeDict.title.toUpperCase(), 195, 25, { align: "right" });
+                doc.setFontSize(10); doc.setTextColor(...lightText); doc.text(`${safeDict.date}:`, 150, 33, { align: "right" }); doc.text(`No:`, 150, 39, { align: "right" });
+                doc.setFont("helvetica", "bold"); doc.setTextColor(...darkColor); doc.text(f.date.split(',')[0], 195, 33, { align: "right" }); doc.text(f.invNum, 195, 39, { align: "right" });
+
+                let issuerName = (f.issuerLines && f.issuerLines.find(x => x.trim())) ? f.issuerLines.find(x => x.trim()) : "Factura";
+                doc.setFontSize(16); doc.text(issuerName, 14, 25); doc.setFontSize(10); doc.setFont("helvetica", "normal"); doc.setTextColor(...lightText);
+                let startY = 32;
+                if(f.issuerLines && f.issuerLines.length > 0) { 
+                    f.issuerLines.forEach((line, idx) => {
+                        if (idx !== 0 && line.trim()) { doc.text(line, 14, startY); startY += 5; }
+                    });
+                } 
+
+                let validCustLines = f.customerLines ? f.customerLines.filter(l => l.trim()) :[];
+                if (validCustLines.length > 0) {
+                    doc.setFillColor(...bgGray); doc.rect(14, 55, 181, 35, 'F');
+                    doc.setDrawColor(226, 232, 240); doc.setLineWidth(0.5); doc.line(14, 55, 14, 90); doc.setDrawColor(...primaryColor); doc.setLineWidth(1); doc.line(14, 55, 14, 90);
+                    doc.setFont("helvetica", "bold"); doc.setFontSize(9); doc.setTextColor(...primaryColor); doc.text(safeDict.billTo.toUpperCase(), 20, 63);
+                    doc.setTextColor(...darkColor); doc.setFontSize(12);
+                    
+                    doc.text(validCustLines[0], 20, 69);
+                    doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.setTextColor(...lightText);
+                    let cY = 74;
+                    for (let i = 1; i < validCustLines.length; i++) {
+                        doc.text(validCustLines[i], 20, cY); cY += 4.5;
+                    }
+                }
+
+                let tableStartY = validCustLines.length > 0 ? 100 : 60;
+                let headRow = f.taxApplied ?[safeDict.desc, 'Qty', 'Unit Price', safeDict.tax, safeDict.total] :[safeDict.desc, 'Qty', 'Unit Price', safeDict.total];
+                const tableData = (f.items||[]).map(item => {
+                    let row =[item.desc, (item.qty||1).toString(), formatMoney(item.price||0)];
+                    if(f.taxApplied) row.push(`${f.taxRate}%`);
+                    row.push(formatMoney((item.qty||1) * (item.price||0))); return row;
+                });
+
+                let customColStyles = f.taxApplied ? 
+                    { 0: { cellWidth: 'auto' }, 1: { halign: 'center', cellWidth: 20 }, 2: { halign: 'right', cellWidth: 35 }, 3: { halign: 'right', cellWidth: 25 }, 4: { halign: 'right', fontStyle: 'bold', textColor: darkColor, cellWidth: 35 } } : 
+                    { 0: { cellWidth: 'auto' }, 1: { halign: 'center', cellWidth: 20 }, 2: { halign: 'right', cellWidth: 40 }, 3: { halign: 'right', fontStyle: 'bold', textColor: darkColor, cellWidth: 40 } };
+
+                doc.autoTable({ 
+                    startY: tableStartY, head:[headRow], body: tableData, theme: 'plain', 
+                    headStyles: { textColor: primaryColor, fontStyle: 'bold', fontSize: 10, cellPadding: { top: 4, bottom: 4 } }, 
+                    bodyStyles: { textColor: darkColor, fontSize: 9, cellPadding: { top: 4, bottom: 4 } }, columnStyles: customColStyles, margin: { left: 14, right: 14 },
+                    didDrawPage: function (data) { doc.setDrawColor(226, 232, 240); doc.setLineWidth(0.5); doc.line(14, data.cursor.y, 195, data.cursor.y); },
+                    willDrawCell: function(data) { if (data.section === 'body') { doc.setFillColor(255, 255, 255); if(data.row.index % 2 === 1) doc.setFillColor(...bgGray); doc.rect(data.cell.x, data.cell.y, data.cell.width, data.cell.height, 'F'); } }
+                });
+
+                doc.setDrawColor(226, 232, 240); doc.line(14, doc.lastAutoTable.finalY, 195, doc.lastAutoTable.finalY);
+                const finalY = doc.lastAutoTable.finalY + 10;
+                if (f.taxApplied) {
+                    doc.setFontSize(10); doc.setTextColor(...lightText); doc.text(`${safeDict.base}:`, 150, finalY, { align: "right" });
+                    doc.setFont("helvetica", "bold"); doc.setTextColor(...darkColor); doc.text(formatMoney(f.base), 195, finalY, { align: "right" });
+                    doc.setFont("helvetica", "normal"); doc.setTextColor(...lightText); doc.text(`${safeDict.tax} (${f.taxRate}%):`, 150, finalY + 6, { align: "right" });
+                    doc.setFont("helvetica", "bold"); doc.setTextColor(...darkColor); doc.text(formatMoney(f.iva), 195, finalY + 6, { align: "right" });
+                }
+
+                doc.setDrawColor(226, 232, 240); doc.line(130, finalY + 10, 195, finalY + 10);
+                doc.setFont("helvetica", "bold"); doc.setFontSize(14); doc.setTextColor(...primaryColor);
+                doc.text(`${safeDict.total}:`, 150, finalY + 18, { align: "right" }); doc.text(formatMoney(f.total), 195, finalY + 18, { align: "right" });
+                
+                const pageHeight = doc.internal.pageSize.height || 297;
+                doc.setDrawColor(...primaryColor); doc.setLineWidth(0.5); doc.line(14, pageHeight - 40, 195, pageHeight - 40);
+
+                doc.setFontSize(10); doc.setTextColor(...darkColor); doc.text("Payment: " + (f.paymentMethod || 'CASH'), 14, pageHeight - 32);
+
+                if (f.footerNote) { doc.setFont("helvetica", "italic"); doc.setFontSize(9); doc.setTextColor(...darkColor); doc.text(doc.splitTextToSize(f.footerNote, 180), 14, pageHeight - 24); }
+                doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(148, 163, 184); doc.text(safeDict.legal, 14, pageHeight - 10); 
+                doc.save(`${f.invNum}.pdf`);
+            } catch (error) { console.error("Custom PDF Error:", error); alert("Error generating PDF."); }
+        }
+
+        function renderFacturaHistory(query = '') {
+            query = query.toLowerCase(); const list = document.getElementById('cf-history-list'); if(!list) return;
+            const filtered = customFacturas.filter(f => f.invNum.toLowerCase().includes(query) || (f.customerLines && f.customerLines[0]?.toLowerCase().includes(query)));
+            list.innerHTML = filtered.map(f => {
+                const issuerName = f.issuerLines ? (f.issuerLines[0] || 'SYSTEM / AUTO') : 'SYSTEM / AUTO';
+                const customerName = f.customerLines ? (f.customerLines[0] || 'N/A') : 'N/A';
+                return `<tr class="hover:bg-slate-50 transition-colors"><td class="p-4 font-bold text-xs text-slate-500">${f.date}</td><td class="p-4 font-black text-purple-600">${f.invNum}</td><td class="p-4 font-bold uppercase text-xs">${issuerName}</td><td class="p-4 font-bold uppercase text-xs">${customerName}</td><td class="p-4 font-black text-right" dir="ltr">${formatMoney(f.total)}</td><td class="p-4 text-center"><button onclick="reprintCustomFactura(${f.id})" class="bg-slate-800 text-white px-2 py-1 rounded font-bold text-[10px] uppercase hover:bg-black transition-all mr-1"><i class="fa fa-receipt mr-1"></i>Thermal</button><button onclick="reprintCustomFacturaPDF(${f.id})" class="bg-blue-100 text-blue-700 px-2 py-1 rounded font-bold text-[10px] uppercase hover:bg-blue-200 transition-all mr-2"><i class="fa fa-download mr-1"></i> A4 PDF</button><button onclick="deleteCustomFactura(${f.id})" class="text-red-400 hover:text-red-600 transition-colors"><i class="fa fa-trash"></i></button></td></tr>`;
+            }).join('');
+        }
+
+        async function reprintCustomFactura(id) { 
+            const f = customFacturas.find(x => x.id === id); 
+            if(f) {
+                if(NativeHardware.printerDevice) {
+                    await printFacturaThermalNative(f);
+                } else {
+                    generateThermalFacturaHTML(f);
+                    setTimeout(() => window.print(), 500);
+                }
+            }
+        }
+        function reprintCustomFacturaPDF(id) { const f = customFacturas.find(x => x.id === id); if(f) generateCustomFacturaPDF(f); }
+        function deleteCustomFactura(id) { if(confirm("Delete this custom factura record?")) { customFacturas = customFacturas.filter(f => f.id !== id); localStorage.setItem('euro_pro_custom_facturas', JSON.stringify(customFacturas)); renderFacturaHistory(); } }
+
+        // Export/Import System (Backup)
+        function exportData() {
+            const data = { inv: inventory, hist: history, cats: categories, conf: localConfig, fact: customFacturas };
+            const blob = new Blob([JSON.stringify(data)], {type: "application/json"});
+            const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `RamblaPOS_Backup_${Date.now()}.json`; a.click();
+        }
+        function importData() { document.getElementById('import-file')?.click(); }
+        function handleImport(e) {
+            const file = e.target.files[0]; if(!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    const data = JSON.parse(event.target.result);
+                    if(data.inv) { localStorage.setItem('euro_pro_inv', JSON.stringify(data.inv)); inventory = data.inv; }
+                    if(data.hist) { localStorage.setItem('euro_pro_hist', JSON.stringify(data.hist)); history = data.hist; }
+                    if(data.cats) { localStorage.setItem('euro_pro_cats', JSON.stringify(data.cats)); categories = data.cats; }
+                    if(data.conf) { localStorage.setItem('euro_pro_config', JSON.stringify(data.conf)); localConfig = data.conf; }
+                    if(data.fact) { localStorage.setItem('euro_pro_custom_facturas', JSON.stringify(data.fact)); customFacturas = data.fact; }
+                    alert("✅ Backup Restored!"); location.reload();
+                } catch(err) { alert("Error reading backup file."); console.error(err); }
+            };
+            reader.readAsText(file);
+        }
+    </script>
+</body>
+</html>
